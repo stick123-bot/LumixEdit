@@ -1,0 +1,70 @@
+name: Build iOS IPA (YalePhotoEdit)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Unsigned iOS IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Ensure offline MediaPipe WASM and FaceLandmarker model
+        run: |
+          mkdir -p public/mediapipe
+          cp -rf node_modules/@mediapipe/tasks-vision/wasm public/mediapipe/wasm
+          if [ ! -f public/mediapipe/face_landmarker.task ]; then
+            curl -L -s -o public/mediapipe/face_landmarker.task \
+              https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          fi
+
+      - name: Build web bundle and sync Capacitor iOS
+        run: |
+          npm run build
+          npx cap sync ios
+
+      - name: Install CocoaPods local plugin pods
+        working-directory: ios/App
+        run: pod install
+
+      - name: Compile Release iOS App (unsigned for Sideloadly / AltStore / i4Tools)
+        working-directory: ios/App
+        run: |
+          xcodebuild clean build \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package Payload into .ipa
+        run: |
+          mkdir -p build_ipa/Payload
+          cp -R ios/App/build/Build/Products/Release-iphoneos/App.app build_ipa/Payload/App.app
+          cd build_ipa
+          zip -qry ../YalePhotoEdit-unsigned.ipa Payload
+
+      - name: Upload .ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YalePhotoEdit-iOS-IPA
+          path: YalePhotoEdit-unsigned.ipa
+          retention-days: 30

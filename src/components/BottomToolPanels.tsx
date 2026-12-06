@@ -1,0 +1,1305 @@
+import React, { useRef, useState } from 'react';
+import {
+  FlipHorizontal,
+  FlipVertical,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Sparkles,
+  Trash2,
+  Upload
+} from 'lucide-react';
+import {
+  createDefaultColorParams,
+  createDefaultHSL,
+  FILTER_PRESETS,
+  FONT_OPTIONS,
+  HSL_CHANNELS,
+  LIQUIFY_GRID_SIZE,
+  STICKER_PACKS
+} from '../constants/presets';
+import {
+  AspectRatioPreset,
+  BrushKind,
+  EditorState,
+  FrameStyleId,
+  HSLChannelKey,
+  LiquifyMode,
+  MainTabId,
+  OverlayItem,
+  StickerOverlayItem,
+  TextOverlayItem,
+  WatermarkStyleId
+} from '../types/editor';
+
+interface SliderItemProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  defaultValue?: number;
+  onChange: (val: number) => void;
+  onCommit: () => void;
+}
+
+const StudioSlider: React.FC<SliderItemProps> = ({
+  label,
+  value,
+  min,
+  max,
+  defaultValue = 0,
+  onChange,
+  onCommit
+}) => {
+  const isModified = value !== defaultValue;
+  return (
+    <div className="slider-row">
+      <button
+        type="button"
+        className={`slider-label-btn ${isModified ? 'modified' : ''}`}
+        title="点击重置该项"
+        onClick={() => {
+          if (value !== defaultValue) {
+            onChange(defaultValue);
+            onCommit();
+          }
+        }}
+      >
+        {label}
+      </button>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={1}
+        value={Math.round(value)}
+        onChange={(e) => onChange(Number(e.target.value))}
+        onPointerUp={onCommit}
+        onTouchEnd={onCommit}
+      />
+      <span className={`slider-val ${isModified ? 'modified' : ''}`}>
+        {value > 0 && min < 0 ? `+${Math.round(value)}` : Math.round(value)}
+      </span>
+    </div>
+  );
+};
+
+interface BottomToolPanelsProps {
+  activeTab: MainTabId;
+  state: EditorState;
+  updateStateLive: (updater: (prev: EditorState) => EditorState) => void;
+  commitStateChange: (updater?: (prev: EditorState) => EditorState) => void;
+  applyAspectRatio: (ratio: AspectRatioPreset) => void;
+  faceCount: number;
+  faceLoading: boolean;
+  showLandmarks: boolean;
+  setShowLandmarks: (v: boolean) => void;
+  // Liquify settings
+  liquifyMode: LiquifyMode;
+  setLiquifyMode: (m: LiquifyMode) => void;
+  liquifyRadius: number;
+  setLiquifyRadius: (r: number) => void;
+  liquifyStrength: number;
+  setLiquifyStrength: (s: number) => void;
+  // Heal settings
+  healRadius: number;
+  setHealRadius: (r: number) => void;
+  // Brush settings
+  brushKind: BrushKind;
+  setBrushKind: (k: BrushKind) => void;
+  brushColor: string;
+  setBrushColor: (c: string) => void;
+  brushSize: number;
+  setBrushSize: (s: number) => void;
+  brushOpacity: number;
+  setBrushOpacity: (o: number) => void;
+  // Selected overlay
+  selectedOverlayId: string | null;
+  setSelectedOverlayId: (id: string | null) => void;
+}
+
+const COLOR_SWATCHES = [
+  '#ffffff',
+  '#111827',
+  '#ff4d4f',
+  '#ff5e9c',
+  '#ff8c38',
+  '#fadb14',
+  '#52c41a',
+  '#13c2c2',
+  '#38bdf8',
+  '#722ed1'
+];
+
+const TEXT_BG_SWATCHES = [
+  { label: '无底色', value: 'transparent' },
+  { label: '半透黑', value: 'rgba(15, 23, 42, 0.72)' },
+  { label: '半透白', value: 'rgba(255, 255, 255, 0.85)' },
+  { label: '蜜桃粉', value: 'rgba(255, 94, 156, 0.86)' },
+  { label: '复古黄', value: 'rgba(250, 204, 21, 0.88)' }
+];
+
+export const BottomToolPanels: React.FC<BottomToolPanelsProps> = ({
+  activeTab,
+  state,
+  updateStateLive,
+  commitStateChange,
+  applyAspectRatio,
+  faceCount,
+  faceLoading,
+  showLandmarks,
+  setShowLandmarks,
+  liquifyMode,
+  setLiquifyMode,
+  liquifyRadius,
+  setLiquifyRadius,
+  liquifyStrength,
+  setLiquifyStrength,
+  healRadius,
+  setHealRadius,
+  brushKind,
+  setBrushKind,
+  brushColor,
+  setBrushColor,
+  brushSize,
+  setBrushSize,
+  brushOpacity,
+  setBrushOpacity,
+  selectedOverlayId,
+  setSelectedOverlayId
+}) => {
+  const [hslChannel, setHslChannel] = useState<HSLChannelKey>('orange');
+  const [filterCat, setFilterCat] = useState<string>('全部');
+  const [stickerPackIdx, setStickerPackIdx] = useState<number>(0);
+  const customStickerInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectedOverlay: OverlayItem | undefined = state.overlays.find(
+    (o) => o.id === selectedOverlayId
+  );
+
+  // 1. CROP & TRANSFORM
+  if (activeTab === 'crop') {
+    const ratios: Array<{ id: AspectRatioPreset; label: string }> = [
+      { id: 'free', label: '自由' },
+      { id: 'original', label: '原比例' },
+      { id: '1:1', label: '1:1' },
+      { id: '3:4', label: '3:4' },
+      { id: '4:3', label: '4:3' },
+      { id: '9:16', label: '9:16' },
+      { id: '16:9', label: '16:9' },
+      { id: '2:3', label: '2:3' }
+    ];
+
+    return (
+      <div className="panel-scroll">
+        <div className="chip-scroll-row">
+          {ratios.map((r) => (
+            <button
+              key={r.id}
+              className={`mini-chip ${state.transform.aspectRatio === r.id ? 'active' : ''}`}
+              onClick={() => applyAspectRatio(r.id)}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="chip-scroll-row" style={{ marginTop: 8, marginBottom: 8 }}>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((prev) => ({
+                ...prev,
+                transform: {
+                  ...prev.transform,
+                  rotate90: (prev.transform.rotate90 + 270) % 360
+                }
+              }))
+            }
+          >
+            <RotateCcw size={14} /> 左旋90°
+          </button>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((prev) => ({
+                ...prev,
+                transform: {
+                  ...prev.transform,
+                  rotate90: (prev.transform.rotate90 + 90) % 360
+                }
+              }))
+            }
+          >
+            <RotateCw size={14} /> 右旋90°
+          </button>
+          <button
+            className={`mini-chip ${state.transform.flipX ? 'active' : ''}`}
+            onClick={() =>
+              commitStateChange((prev) => ({
+                ...prev,
+                transform: { ...prev.transform, flipX: !prev.transform.flipX }
+              }))
+            }
+          >
+            <FlipHorizontal size={14} /> 水平镜像
+          </button>
+          <button
+            className={`mini-chip ${state.transform.flipY ? 'active' : ''}`}
+            onClick={() =>
+              commitStateChange((prev) => ({
+                ...prev,
+                transform: { ...prev.transform, flipY: !prev.transform.flipY }
+              }))
+            }
+          >
+            <FlipVertical size={14} /> 垂直翻转
+          </button>
+          <button
+            className="mini-chip danger"
+            onClick={() =>
+              commitStateChange((prev) => ({
+                ...prev,
+                transform: {
+                  rotate90: 0,
+                  fineAngle: 0,
+                  flipX: false,
+                  flipY: false,
+                  perspectiveX: 0,
+                  perspectiveY: 0,
+                  crop: { x: 0, y: 0, w: 1, h: 1 },
+                  aspectRatio: 'free'
+                }
+              }))
+            }
+          >
+            重置构图
+          </button>
+        </div>
+
+        <StudioSlider
+          label="角度校正"
+          value={state.transform.fineAngle}
+          min={-45}
+          max={45}
+          onChange={(v) =>
+            updateStateLive((p) => ({
+              ...p,
+              transform: { ...p.transform, fineAngle: v }
+            }))
+          }
+          onCommit={() => commitStateChange()}
+        />
+        <StudioSlider
+          label="水平畸变"
+          value={state.transform.perspectiveX}
+          min={-35}
+          max={35}
+          onChange={(v) =>
+            updateStateLive((p) => ({
+              ...p,
+              transform: { ...p.transform, perspectiveX: v }
+            }))
+          }
+          onCommit={() => commitStateChange()}
+        />
+        <StudioSlider
+          label="垂直畸变"
+          value={state.transform.perspectiveY}
+          min={-35}
+          max={35}
+          onChange={(v) =>
+            updateStateLive((p) => ({
+              ...p,
+              transform: { ...p.transform, perspectiveY: v }
+            }))
+          }
+          onCommit={() => commitStateChange()}
+        />
+      </div>
+    );
+  }
+
+  // 2. COLOR ADJUST
+  if (activeTab === 'adjust') {
+    const c = state.color;
+    const setColorField = (key: keyof Omit<typeof c, 'hsl'>, val: number) => {
+      updateStateLive((prev) => ({
+        ...prev,
+        color: { ...prev.color, [key]: val }
+      }));
+    };
+
+    return (
+      <div className="panel-scroll">
+        <div className="panel-header-inline">
+          <span className="panel-hint">点击左侧参数名可单独归零</span>
+          <button
+            className="mini-chip danger"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                color: { ...createDefaultColorParams(), hsl: p.color.hsl }
+              }))
+            }
+          >
+            重置调色
+          </button>
+        </div>
+        <StudioSlider label="曝光" value={c.exposure} min={-100} max={100} onChange={(v) => setColorField('exposure', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="亮度" value={c.brightness} min={-100} max={100} onChange={(v) => setColorField('brightness', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="对比度" value={c.contrast} min={-100} max={100} onChange={(v) => setColorField('contrast', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="高光" value={c.highlights} min={-100} max={100} onChange={(v) => setColorField('highlights', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="阴影" value={c.shadows} min={-100} max={100} onChange={(v) => setColorField('shadows', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="白色色阶" value={c.whites} min={-100} max={100} onChange={(v) => setColorField('whites', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="黑色色阶" value={c.blacks} min={-100} max={100} onChange={(v) => setColorField('blacks', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="色温" value={c.temperature} min={-100} max={100} onChange={(v) => setColorField('temperature', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="色调" value={c.tint} min={-100} max={100} onChange={(v) => setColorField('tint', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="自然饱和" value={c.vibrance} min={-100} max={100} onChange={(v) => setColorField('vibrance', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="饱和度" value={c.saturation} min={-100} max={100} onChange={(v) => setColorField('saturation', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="清晰度" value={c.clarity} min={-100} max={100} onChange={(v) => setColorField('clarity', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="锐化" value={c.sharpen} min={0} max={100} onChange={(v) => setColorField('sharpen', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="胶片褪色" value={c.fade} min={0} max={100} onChange={(v) => setColorField('fade', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="暗角" value={c.vignette} min={-100} max={100} onChange={(v) => setColorField('vignette', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="胶片颗粒" value={c.grain} min={0} max={100} onChange={(v) => setColorField('grain', v)} onCommit={() => commitStateChange()} />
+      </div>
+    );
+  }
+
+  // 3. 8-CHANNEL HSL
+  if (activeTab === 'hsl') {
+    const chVal = state.color.hsl[hslChannel];
+    const updateHsl = (field: 'hue' | 'saturation' | 'luminance', val: number) => {
+      updateStateLive((prev) => ({
+        ...prev,
+        color: {
+          ...prev.color,
+          hsl: {
+            ...prev.color.hsl,
+            [hslChannel]: {
+              ...prev.color.hsl[hslChannel],
+              [field]: val
+            }
+          }
+        }
+      }));
+    };
+
+    return (
+      <div className="panel-scroll">
+        <div className="hsl-swatch-bar">
+          {HSL_CHANNELS.map((ch) => {
+            const v = state.color.hsl[ch.key];
+            const edited = v.hue !== 0 || v.saturation !== 0 || v.luminance !== 0;
+            return (
+              <button
+                key={ch.key}
+                className={`hsl-pill ${hslChannel === ch.key ? 'active' : ''}`}
+                onClick={() => setHslChannel(ch.key)}
+              >
+                <span
+                  className="hsl-dot"
+                  style={{ background: ch.swatch }}
+                />
+                <span>{ch.label}</span>
+                {edited && <span className="edited-dot" />}
+              </button>
+            );
+          })}
+        </div>
+
+        {hslChannel === 'orange' && (
+          <div className="panel-hint" style={{ marginBottom: 6 }}>
+            橙色主要掌管人像肤色：适当降低饱和、提高明度可调出通透冷白肌
+          </div>
+        )}
+
+        <StudioSlider label="色相" value={chVal.hue} min={-100} max={100} onChange={(v) => updateHsl('hue', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="饱和度" value={chVal.saturation} min={-100} max={100} onChange={(v) => updateHsl('saturation', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="明度" value={chVal.luminance} min={-100} max={100} onChange={(v) => updateHsl('luminance', v)} onCommit={() => commitStateChange()} />
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                color: {
+                  ...p.color,
+                  hsl: {
+                    ...p.color.hsl,
+                    [hslChannel]: { hue: 0, saturation: 0, luminance: 0 }
+                  }
+                }
+              }))
+            }
+          >
+            重置当前色
+          </button>
+          <button
+            className="mini-chip danger"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                color: { ...p.color, hsl: createDefaultHSL() }
+              }))
+            }
+          >
+            重置全部HSL
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 4. FILTERS
+  if (activeTab === 'filter') {
+    const categories = ['全部', '人像', '日系', '胶片', '复古', '黑白'];
+    const list =
+      filterCat === '全部'
+        ? FILTER_PRESETS
+        : FILTER_PRESETS.filter((f) => f.id === 'none' || f.category === filterCat);
+
+    return (
+      <div className="panel-scroll">
+        <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+          {categories.map((cat) => (
+            <button
+              key={cat}
+              className={`mini-chip ${filterCat === cat ? 'active' : ''}`}
+              onClick={() => setFilterCat(cat)}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+
+        <div className="filter-cards-row">
+          {list.map((preset) => {
+            const active = state.filter.filterId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                className={`filter-card ${active ? 'active' : ''}`}
+                onClick={() =>
+                  commitStateChange((p) => ({
+                    ...p,
+                    filter: {
+                      filterId: preset.id,
+                      intensity: p.filter.filterId === 'none' ? 80 : p.filter.intensity
+                    }
+                  }))
+                }
+              >
+                <div
+                  className="filter-swatch"
+                  style={{
+                    background: `linear-gradient(135deg, ${preset.badgeColor}, #1e1b2e)`
+                  }}
+                >
+                  <span>{preset.category}</span>
+                </div>
+                <div className="filter-name">{preset.name}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {state.filter.filterId !== 'none' && (
+          <div style={{ marginTop: 10 }}>
+            <StudioSlider
+              label="滤镜程度"
+              value={state.filter.intensity}
+              min={0}
+              max={100}
+              defaultValue={80}
+              onChange={(v) =>
+                updateStateLive((p) => ({
+                  ...p,
+                  filter: { ...p.filter, intensity: v }
+                }))
+              }
+              onCommit={() => commitStateChange()}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 5. BEAUTY SKIN
+  if (activeTab === 'beauty') {
+    const b = state.beauty;
+    const setBeautyField = (key: keyof typeof b, val: number) => {
+      updateStateLive((p) => ({
+        ...p,
+        beauty: { ...p.beauty, [key]: val }
+      }));
+    };
+
+    return (
+      <div className="panel-scroll">
+        <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+          <button
+            className="mini-chip active"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                beauty: {
+                  smooth: 45,
+                  whiten: 35,
+                  ruddy: 18,
+                  brightenEyes: 35,
+                  whitenTeeth: 30,
+                  darkCircles: 35,
+                  contour: 20
+                }
+              }))
+            }
+          >
+            <Sparkles size={13} /> 一键自然美颜
+          </button>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                beauty: {
+                  smooth: 62,
+                  whiten: 68,
+                  ruddy: 12,
+                  brightenEyes: 45,
+                  whitenTeeth: 45,
+                  darkCircles: 55,
+                  contour: 28
+                }
+              }))
+            }
+          >
+            冷白水光肌
+          </button>
+          <button
+            className="mini-chip danger"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                beauty: {
+                  smooth: 0,
+                  whiten: 0,
+                  ruddy: 0,
+                  brightenEyes: 0,
+                  whitenTeeth: 0,
+                  darkCircles: 0,
+                  contour: 0
+                }
+              }))
+            }
+          >
+            全部归零
+          </button>
+        </div>
+
+        <StudioSlider label="智能磨皮" value={b.smooth} min={0} max={100} onChange={(v) => setBeautyField('smooth', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="冷白美白" value={b.whiten} min={0} max={100} onChange={(v) => setBeautyField('whiten', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="红润气色" value={b.ruddy} min={0} max={100} onChange={(v) => setBeautyField('ruddy', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="亮眼有神" value={b.brightenEyes} min={0} max={100} onChange={(v) => setBeautyField('brightenEyes', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="去黑眼圈" value={b.darkCircles} min={0} max={100} onChange={(v) => setBeautyField('darkCircles', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="美牙亮白" value={b.whitenTeeth} min={0} max={100} onChange={(v) => setBeautyField('whitenTeeth', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="立体五官" value={b.contour} min={0} max={100} onChange={(v) => setBeautyField('contour', v)} onCommit={() => commitStateChange()} />
+      </div>
+    );
+  }
+
+  // 6. AUTO FACIAL RESHAPE
+  if (activeTab === 'reshape') {
+    const r = state.reshape;
+    const setReshapeField = (key: keyof typeof r, val: number) => {
+      updateStateLive((p) => ({
+        ...p,
+        reshape: { ...p.reshape, [key]: val }
+      }));
+    };
+
+    return (
+      <div className="panel-scroll">
+        <div className="panel-header-inline" style={{ marginBottom: 8 }}>
+          <span className="face-status-badge">
+            {faceLoading
+              ? '正在本地识别人脸关键点...'
+              : faceCount > 0
+              ? `已识别 ${faceCount} 张人脸 (478点高精度网格)`
+              : '未检出正脸 · 可切至「液化」手动推脸'}
+          </span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {faceCount > 0 && (
+              <button
+                className={`mini-chip ${showLandmarks ? 'active' : ''}`}
+                onClick={() => setShowLandmarks(!showLandmarks)}
+              >
+                面部点位
+              </button>
+            )}
+            <button
+              className="mini-chip danger"
+              onClick={() =>
+                commitStateChange((p) => ({
+                  ...p,
+                  reshape: {
+                    slimFace: 0,
+                    vFace: 0,
+                    cheekbone: 0,
+                    chinLength: 0,
+                    forehead: 0,
+                    bigEyes: 0,
+                    eyeDistance: 0,
+                    eyeTilt: 0,
+                    slimNose: 0,
+                    noseTip: 0,
+                    mouthSize: 0,
+                    smile: 0
+                  }
+                }))
+              }
+            >
+              重置五官
+            </button>
+          </div>
+        </div>
+
+        <StudioSlider label="自然瘦脸" value={r.slimFace} min={0} max={100} onChange={(v) => setReshapeField('slimFace', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="精致V脸" value={r.vFace} min={0} max={100} onChange={(v) => setReshapeField('vFace', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="收颧骨" value={r.cheekbone} min={0} max={100} onChange={(v) => setReshapeField('cheekbone', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="下巴长短" value={r.chinLength} min={-50} max={50} onChange={(v) => setReshapeField('chinLength', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="发际额头" value={r.forehead} min={-50} max={50} onChange={(v) => setReshapeField('forehead', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="大眼" value={r.bigEyes} min={0} max={100} onChange={(v) => setReshapeField('bigEyes', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="眼距调节" value={r.eyeDistance} min={-50} max={50} onChange={(v) => setReshapeField('eyeDistance', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="眼角走势" value={r.eyeTilt} min={-50} max={50} onChange={(v) => setReshapeField('eyeTilt', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="瘦鼻翼" value={r.slimNose} min={0} max={100} onChange={(v) => setReshapeField('slimNose', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="鼻尖长短" value={r.noseTip} min={-50} max={50} onChange={(v) => setReshapeField('noseTip', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="嘴型大小" value={r.mouthSize} min={-50} max={50} onChange={(v) => setReshapeField('mouthSize', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="微笑唇" value={r.smile} min={0} max={100} onChange={(v) => setReshapeField('smile', v)} onCommit={() => commitStateChange()} />
+      </div>
+    );
+  }
+
+  // 7. MANUAL LIQUIFY
+  if (activeTab === 'liquify') {
+    const modes: Array<{ id: LiquifyMode; label: string }> = [
+      { id: 'push', label: '推拉瘦脸/塑形' },
+      { id: 'pucker', label: '局部缩小' },
+      { id: 'bloat', label: '局部放大' },
+      { id: 'restore', label: '恢复橡皮' }
+    ];
+
+    return (
+      <div className="panel-scroll">
+        <div className="panel-hint" style={{ marginBottom: 8 }}>
+          单指在照片上轻推即可自由瘦脸、收腰、调整轮廓；双指可随时缩放画布精修细节
+        </div>
+        <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+          {modes.map((m) => (
+            <button
+              key={m.id}
+              className={`mini-chip ${liquifyMode === m.id ? 'active' : ''}`}
+              onClick={() => setLiquifyMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+          <button
+            className="mini-chip danger"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                liquifyGrid: new Float32Array(LIQUIFY_GRID_SIZE * LIQUIFY_GRID_SIZE * 2)
+              }))
+            }
+          >
+            重置手动液化
+          </button>
+        </div>
+
+        <StudioSlider
+          label="笔触大小"
+          value={Math.round(liquifyRadius * 1000)}
+          min={25}
+          max={220}
+          defaultValue={85}
+          onChange={(v) => setLiquifyRadius(v / 1000)}
+          onCommit={() => {}}
+        />
+        <StudioSlider
+          label="液化力度"
+          value={Math.round(liquifyStrength * 100)}
+          min={10}
+          max={100}
+          defaultValue={55}
+          onChange={(v) => setLiquifyStrength(v / 100)}
+          onCommit={() => {}}
+        />
+      </div>
+    );
+  }
+
+  // 8. SPOT HEALING (祛痘祛斑)
+  if (activeTab === 'heal') {
+    return (
+      <div className="panel-scroll">
+        <div className="panel-hint" style={{ marginBottom: 10 }}>
+          双指放大面部后，单指点击痘印、黑痣或小瑕疵，自动匹配周围干净肤质无痕消除（已修复 {state.healingSpots.length} 处）
+        </div>
+        <StudioSlider
+          label="修复笔径"
+          value={Math.round(healRadius * 1000)}
+          min={6}
+          max={55}
+          defaultValue={18}
+          onChange={(v) => setHealRadius(v / 1000)}
+          onCommit={() => {}}
+        />
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <button
+            className="mini-chip"
+            disabled={!state.healingSpots.length}
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                healingSpots: p.healingSpots.slice(0, -1)
+              }))
+            }
+          >
+            撤销上一处
+          </button>
+          <button
+            className="mini-chip danger"
+            disabled={!state.healingSpots.length}
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                healingSpots: []
+              }))
+            }
+          >
+            清空全部祛斑
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 9. BRUSH & MOSAIC
+  if (activeTab === 'brush') {
+    const kinds: Array<{ id: BrushKind; label: string }> = [
+      { id: 'mosaic', label: '像素马赛克' },
+      { id: 'blur', label: '高斯模糊笔' },
+      { id: 'neon', label: '霓虹发光笔' },
+      { id: 'solid', label: '纯色涂鸦' },
+      { id: 'dashed', label: '可爱虚线' },
+      { id: 'highlighter', label: '荧光马克笔' },
+      { id: 'eraser', label: '局部橡皮擦' }
+    ];
+
+    const showColorPicker =
+      brushKind !== 'mosaic' && brushKind !== 'blur' && brushKind !== 'eraser';
+
+    return (
+      <div className="panel-scroll">
+        <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+          {kinds.map((k) => (
+            <button
+              key={k.id}
+              className={`mini-chip ${brushKind === k.id ? 'active' : ''}`}
+              onClick={() => setBrushKind(k.id)}
+            >
+              {k.label}
+            </button>
+          ))}
+          <button
+            className="mini-chip danger"
+            disabled={!state.brushStrokes.length}
+            onClick={() => commitStateChange((p) => ({ ...p, brushStrokes: [] }))}
+          >
+            清空笔迹
+          </button>
+        </div>
+
+        {showColorPicker && (
+          <div className="swatch-row" style={{ marginBottom: 8 }}>
+            {COLOR_SWATCHES.map((sw) => (
+              <button
+                key={sw}
+                className={`color-dot-btn ${brushColor === sw ? 'active' : ''}`}
+                style={{ background: sw }}
+                onClick={() => setBrushColor(sw)}
+              />
+            ))}
+          </div>
+        )}
+
+        <StudioSlider
+          label="画笔粗细"
+          value={Math.round(brushSize * 1000)}
+          min={6}
+          max={80}
+          defaultValue={28}
+          onChange={(v) => setBrushSize(v / 1000)}
+          onCommit={() => {}}
+        />
+        <StudioSlider
+          label="不透明度"
+          value={Math.round(brushOpacity * 100)}
+          min={15}
+          max={100}
+          defaultValue={100}
+          onChange={(v) => setBrushOpacity(v / 100)}
+          onCommit={() => {}}
+        />
+      </div>
+    );
+  }
+
+  // 10. RICH TEXT OVERLAY
+  if (activeTab === 'text') {
+    const addText = () => {
+      const id = `txt_${Date.now()}`;
+      const newItem: TextOverlayItem = {
+        id,
+        type: 'text',
+        text: '亚乐修图 · 美好日常',
+        x: 0.5,
+        y: 0.5,
+        scale: 1,
+        rotation: 0,
+        fontFamily: FONT_OPTIONS[0].value,
+        color: '#ffffff',
+        strokeColor: '#111827',
+        strokeWidth: 4,
+        bgColor: 'transparent',
+        shadow: true,
+        bold: true,
+        italic: false,
+        opacity: 1
+      };
+      commitStateChange((p) => ({
+        ...p,
+        overlays: [...p.overlays, newItem]
+      }));
+      setSelectedOverlayId(id);
+    };
+
+    const selectedText =
+      selectedOverlay?.type === 'text' ? (selectedOverlay as TextOverlayItem) : null;
+
+    const updateTextItem = (
+      patch: Partial<TextOverlayItem>,
+      commit = false
+    ) => {
+      if (!selectedText) return;
+      const fn = (prev: EditorState): EditorState => ({
+        ...prev,
+        overlays: prev.overlays.map((o) =>
+          o.id === selectedText.id ? ({ ...o, ...patch } as TextOverlayItem) : o
+        )
+      });
+      if (commit) commitStateChange(fn);
+      else updateStateLive(fn);
+    };
+
+    return (
+      <div className="panel-scroll">
+        <div style={{ display: 'flex', gap: 8, marginBottom: 10, alignItems: 'center' }}>
+          <button className="mini-chip active" onClick={addText}>
+            <Plus size={14} /> 添加文字
+          </button>
+          {selectedText && (
+            <>
+              <button
+                className={`mini-chip ${selectedText.bold ? 'active' : ''}`}
+                onClick={() => updateTextItem({ bold: !selectedText.bold }, true)}
+              >
+                粗体
+              </button>
+              <button
+                className={`mini-chip ${selectedText.italic ? 'active' : ''}`}
+                onClick={() => updateTextItem({ italic: !selectedText.italic }, true)}
+              >
+                斜体
+              </button>
+              <button
+                className={`mini-chip ${selectedText.shadow ? 'active' : ''}`}
+                onClick={() => updateTextItem({ shadow: !selectedText.shadow }, true)}
+              >
+                投影
+              </button>
+              <button
+                className="mini-chip danger"
+                onClick={() => {
+                  commitStateChange((p) => ({
+                    ...p,
+                    overlays: p.overlays.filter((o) => o.id !== selectedText.id)
+                  }));
+                  setSelectedOverlayId(null);
+                }}
+              >
+                <Trash2 size={13} /> 删除
+              </button>
+            </>
+          )}
+        </div>
+
+        {selectedText ? (
+          <>
+            <input
+              className="studio-text-input"
+              value={selectedText.text}
+              placeholder="输入文字内容..."
+              onChange={(e) => updateTextItem({ text: e.target.value }, false)}
+              onBlur={() => commitStateChange()}
+            />
+
+            <div className="chip-scroll-row" style={{ margin: '8px 0' }}>
+              {FONT_OPTIONS.map((f) => (
+                <button
+                  key={f.label}
+                  className={`mini-chip ${selectedText.fontFamily === f.value ? 'active' : ''}`}
+                  onClick={() => updateTextItem({ fontFamily: f.value }, true)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="swatch-row" style={{ marginBottom: 8 }}>
+              <span style={{ fontSize: 11, color: '#9ca3af' }}>字色</span>
+              {COLOR_SWATCHES.map((sw) => (
+                <button
+                  key={sw}
+                  className={`color-dot-btn ${selectedText.color === sw ? 'active' : ''}`}
+                  style={{ background: sw }}
+                  onClick={() => updateTextItem({ color: sw }, true)}
+                />
+              ))}
+            </div>
+
+            <div className="chip-scroll-row" style={{ marginBottom: 8 }}>
+              {TEXT_BG_SWATCHES.map((bg) => (
+                <button
+                  key={bg.label}
+                  className={`mini-chip ${selectedText.bgColor === bg.value ? 'active' : ''}`}
+                  onClick={() => updateTextItem({ bgColor: bg.value }, true)}
+                >
+                  {bg.label}
+                </button>
+              ))}
+            </div>
+
+            <StudioSlider
+              label="描边粗细"
+              value={selectedText.strokeWidth}
+              min={0}
+              max={10}
+              defaultValue={4}
+              onChange={(v) => updateTextItem({ strokeWidth: v })}
+              onCommit={() => commitStateChange()}
+            />
+            <StudioSlider
+              label="字号缩放"
+              value={Math.round(selectedText.scale * 100)}
+              min={30}
+              max={320}
+              defaultValue={100}
+              onChange={(v) => updateTextItem({ scale: v / 100 })}
+              onCommit={() => commitStateChange()}
+            />
+            <StudioSlider
+              label="旋转角度"
+              value={Math.round(selectedText.rotation)}
+              min={-180}
+              max={180}
+              defaultValue={0}
+              onChange={(v) => updateTextItem({ rotation: v })}
+              onCommit={() => commitStateChange()}
+            />
+          </>
+        ) : (
+          <div className="panel-hint">
+            点击「添加文字」创建新标题，或直接在画布上点选已有文字拖拽旋转
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 11. STICKERS
+  if (activeTab === 'sticker') {
+    const addSticker = (label: string, content: string, isImage = false) => {
+      const id = `stk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const item: StickerOverlayItem = {
+        id,
+        type: 'sticker',
+        content,
+        isImage,
+        label,
+        x: 0.5 + (Math.random() - 0.5) * 0.12,
+        y: 0.5 + (Math.random() - 0.5) * 0.12,
+        scale: 1,
+        rotation: 0,
+        flipX: false,
+        opacity: 1
+      };
+      commitStateChange((p) => ({
+        ...p,
+        overlays: [...p.overlays, item]
+      }));
+      setSelectedOverlayId(id);
+    };
+
+    const handleCustomStickerUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        addSticker(file.name, reader.result as string, true);
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    };
+
+    const selectedSticker =
+      selectedOverlay?.type === 'sticker'
+        ? (selectedOverlay as StickerOverlayItem)
+        : null;
+
+    const updateSticker = (patch: Partial<StickerOverlayItem>, commit = false) => {
+      if (!selectedSticker) return;
+      const fn = (prev: EditorState): EditorState => ({
+        ...prev,
+        overlays: prev.overlays.map((o) =>
+          o.id === selectedSticker.id ? ({ ...o, ...patch } as StickerOverlayItem) : o
+        )
+      });
+      if (commit) commitStateChange(fn);
+      else updateStateLive(fn);
+    };
+
+    return (
+      <div className="panel-scroll">
+        <input
+          ref={customStickerInputRef}
+          type="file"
+          accept="image/*"
+          style={{ display: 'none' }}
+          onChange={handleCustomStickerUpload}
+        />
+
+        <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+          {STICKER_PACKS.map((pack, idx) => (
+            <button
+              key={pack.category}
+              className={`mini-chip ${stickerPackIdx === idx ? 'active' : ''}`}
+              onClick={() => setStickerPackIdx(idx)}
+            >
+              {pack.category}
+            </button>
+          ))}
+          <button
+            className="mini-chip"
+            onClick={() => customStickerInputRef.current?.click()}
+          >
+            <Upload size={13} /> 自定义贴图
+          </button>
+        </div>
+
+        <div className="sticker-grid">
+          {STICKER_PACKS[stickerPackIdx].items.map((stk) => (
+            <button
+              key={stk.label}
+              className="sticker-cell"
+              onClick={() =>
+                addSticker(stk.label, stk.content, stk.content.startsWith('data:image'))
+              }
+            >
+              {stk.content.startsWith('data:image') ? (
+                <img src={stk.content} alt={stk.label} style={{ maxWidth: '100%', maxHeight: 30 }} />
+              ) : (
+                <span style={{ fontSize: 24 }}>{stk.content}</span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {selectedSticker && (
+          <div style={{ marginTop: 10 }}>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+              <button
+                className="mini-chip"
+                onClick={() => updateSticker({ flipX: !selectedSticker.flipX }, true)}
+              >
+                <FlipHorizontal size={13} /> 镜像
+              </button>
+              <button
+                className="mini-chip danger"
+                onClick={() => {
+                  commitStateChange((p) => ({
+                    ...p,
+                    overlays: p.overlays.filter((o) => o.id !== selectedSticker.id)
+                  }));
+                  setSelectedOverlayId(null);
+                }}
+              >
+                <Trash2 size={13} /> 删除贴纸
+              </button>
+            </div>
+            <StudioSlider
+              label="贴纸大小"
+              value={Math.round(selectedSticker.scale * 100)}
+              min={25}
+              max={320}
+              defaultValue={100}
+              onChange={(v) => updateSticker({ scale: v / 100 })}
+              onCommit={() => commitStateChange()}
+            />
+            <StudioSlider
+              label="贴纸旋转"
+              value={Math.round(selectedSticker.rotation)}
+              min={-180}
+              max={180}
+              defaultValue={0}
+              onChange={(v) => updateSticker({ rotation: v })}
+              onCommit={() => commitStateChange()}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 12. FRAMES & WATERMARKS
+  const fw = state.frameWatermark;
+  const frames: Array<{ id: FrameStyleId; label: string }> = [
+    { id: 'none', label: '无边框' },
+    { id: 'minimalWhite', label: '极简白边' },
+    { id: 'minimalBlack', label: '暗房黑边' },
+    { id: 'polaroid', label: '复古拍立得' },
+    { id: 'cameraExif', label: '光学参数框' },
+    { id: 'filmStrip', label: '35mm胶片' },
+    { id: 'magazine', label: '日杂画报' },
+    { id: 'roundedCard', label: '悬浮圆角卡' }
+  ];
+
+  const watermarks: Array<{ id: WatermarkStyleId; label: string }> = [
+    { id: 'none', label: '无水印' },
+    { id: 'filmDate', label: '胶片日期戳' },
+    { id: 'signatureCorner', label: '角落署名' },
+    { id: 'diaryStamp', label: '日签印记' },
+    { id: 'tiledGuard', label: '防盗斜纹' }
+  ];
+
+  return (
+    <div className="panel-scroll">
+      <div style={{ fontSize: 12, color: '#9ca3af', marginBottom: 6 }}>画框风格</div>
+      <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+        {frames.map((f) => (
+          <button
+            key={f.id}
+            className={`mini-chip ${fw.frameId === f.id ? 'active' : ''}`}
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                frameWatermark: { ...p.frameWatermark, frameId: f.id }
+              }))
+            }
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {fw.frameId !== 'none' && fw.frameId !== 'magazine' && (
+        <StudioSlider
+          label="边框宽度"
+          value={fw.frameThickness}
+          min={10}
+          max={100}
+          defaultValue={35}
+          onChange={(v) =>
+            updateStateLive((p) => ({
+              ...p,
+              frameWatermark: { ...p.frameWatermark, frameThickness: v }
+            }))
+          }
+          onCommit={() => commitStateChange()}
+        />
+      )}
+
+      {(fw.frameId === 'polaroid' ||
+        fw.frameId === 'cameraExif' ||
+        fw.frameId === 'magazine') && (
+        <input
+          className="studio-text-input"
+          style={{ marginBottom: 10 }}
+          value={fw.captionText}
+          placeholder="相框文案..."
+          onChange={(e) =>
+            updateStateLive((p) => ({
+              ...p,
+              frameWatermark: { ...p.frameWatermark, captionText: e.target.value }
+            }))
+          }
+          onBlur={() => commitStateChange()}
+        />
+      )}
+
+      <div style={{ fontSize: 12, color: '#9ca3af', margin: '6px 0' }}>个性水印</div>
+      <div className="chip-scroll-row" style={{ marginBottom: 8 }}>
+        {watermarks.map((w) => (
+          <button
+            key={w.id}
+            className={`mini-chip ${fw.watermarkId === w.id ? 'active' : ''}`}
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                frameWatermark: { ...p.frameWatermark, watermarkId: w.id }
+              }))
+            }
+          >
+            {w.label}
+          </button>
+        ))}
+      </div>
+
+      {fw.watermarkId !== 'none' && fw.watermarkId !== 'filmDate' && (
+        <input
+          className="studio-text-input"
+          style={{ marginBottom: 8 }}
+          value={fw.watermarkText}
+          placeholder="自定义水印文字..."
+          onChange={(e) =>
+            updateStateLive((p) => ({
+              ...p,
+              frameWatermark: { ...p.frameWatermark, watermarkText: e.target.value }
+            }))
+          }
+          onBlur={() => commitStateChange()}
+        />
+      )}
+
+      {fw.watermarkId !== 'none' && (
+        <StudioSlider
+          label="水印浓度"
+          value={fw.watermarkOpacity}
+          min={15}
+          max={100}
+          defaultValue={75}
+          onChange={(v) =>
+            updateStateLive((p) => ({
+              ...p,
+              frameWatermark: { ...p.frameWatermark, watermarkOpacity: v }
+            }))
+          }
+          onCommit={() => commitStateChange()}
+        />
+      )}
+    </div>
+  );
+};
