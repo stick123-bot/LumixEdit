@@ -27,6 +27,8 @@ import {
   LiquifyMode,
   MainTabId,
   OverlayItem,
+  SculptHandleId,
+  SculptSubMode,
   StickerOverlayItem,
   TextOverlayItem,
   WatermarkStyleId
@@ -94,6 +96,19 @@ interface BottomToolPanelsProps {
   faceLoading: boolean;
   showLandmarks: boolean;
   setShowLandmarks: (v: boolean) => void;
+  // Manual Face Sculpting (捏脸) settings
+  sculptSubMode: SculptSubMode;
+  setSculptSubMode: (m: SculptSubMode) => void;
+  sculptSymmetry: boolean;
+  setSculptSymmetry: (v: boolean) => void;
+  showSculptOverlay: boolean;
+  setShowSculptOverlay: (v: boolean) => void;
+  selectedSculptHandle: SculptHandleId | null;
+  onResetManualRigToFace: () => void;
+  onScaleManualRig: (factor: number) => void;
+  onResetSelectedHandle: () => void;
+  freezeBrushRadius: number;
+  setFreezeBrushRadius: (r: number) => void;
   // Liquify settings
   liquifyMode: LiquifyMode;
   setLiquifyMode: (m: LiquifyMode) => void;
@@ -149,6 +164,18 @@ export const BottomToolPanels: React.FC<BottomToolPanelsProps> = ({
   faceLoading,
   showLandmarks,
   setShowLandmarks,
+  sculptSubMode,
+  setSculptSubMode,
+  sculptSymmetry,
+  setSculptSymmetry,
+  showSculptOverlay,
+  setShowSculptOverlay,
+  selectedSculptHandle,
+  onResetManualRigToFace,
+  onScaleManualRig,
+  onResetSelectedHandle,
+  freezeBrushRadius,
+  setFreezeBrushRadius,
   liquifyMode,
   setLiquifyMode,
   liquifyRadius,
@@ -610,6 +637,203 @@ export const BottomToolPanels: React.FC<BottomToolPanelsProps> = ({
     );
   }
 
+  // 5.5 MANUAL FACE SCULPTING (手动捏脸)
+  if (activeTab === 'sculpt') {
+    const rig = state.manualFaceRig;
+    const subModes: Array<{ id: SculptSubMode; label: string }> = [
+      { id: 'drag', label: '控制点捏脸' },
+      { id: 'freePush', label: '自由推脸' },
+      { id: 'calibrate', label: '校准五官点位' },
+      { id: 'freeze', label: '冻结保护笔' },
+      { id: 'unfreeze', label: '解冻橡皮' }
+    ];
+
+    const activeNode =
+      rig && selectedSculptHandle ? rig.handles[selectedSculptHandle] : null;
+    const activeNodeModified =
+      activeNode &&
+      (Math.abs(activeNode.offsetX) > 1e-4 || Math.abs(activeNode.offsetY) > 1e-4);
+
+    const hasFreeze = state.freezeMask.some((v) => v > 0);
+
+    return (
+      <div className="panel-scroll">
+        <div className="chip-scroll-row" style={{ marginBottom: 8 }}>
+          {subModes.map((m) => (
+            <button
+              key={m.id}
+              className={`mini-chip ${sculptSubMode === m.id ? 'active' : ''}`}
+              onClick={() => setSculptSubMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+
+        {sculptSubMode === 'drag' && (
+          <>
+            <div className="panel-hint" style={{ marginBottom: 8 }}>
+              直接按住脸上的 19 个五官轮廓控制点向任意方向拖动捏脸；关闭「左右对称」可单独调整大小脸、高低眉、大小眼或歪嘴角
+            </div>
+            <div className="chip-scroll-row" style={{ marginBottom: 8 }}>
+              <button
+                className={`mini-chip ${sculptSymmetry ? 'active' : ''}`}
+                onClick={() => setSculptSymmetry(!sculptSymmetry)}
+              >
+                {sculptSymmetry ? '左右对称: 开' : '单侧独立微调: 开'}
+              </button>
+              <button
+                className={`mini-chip ${showSculptOverlay ? 'active' : ''}`}
+                onClick={() => setShowSculptOverlay(!showSculptOverlay)}
+              >
+                {showSculptOverlay ? '显示控制点' : '隐藏控制点'}
+              </button>
+              {activeNode && activeNodeModified && (
+                <button className="mini-chip" onClick={onResetSelectedHandle}>
+                  复位「{activeNode.label}」
+                </button>
+              )}
+              <button
+                className="mini-chip danger"
+                onClick={() =>
+                  commitStateChange((p) => {
+                    if (!p.manualFaceRig) return p;
+                    const resetHandles = { ...p.manualFaceRig.handles };
+                    (Object.keys(resetHandles) as SculptHandleId[]).forEach((k) => {
+                      resetHandles[k] = {
+                        ...resetHandles[k],
+                        offsetX: 0,
+                        offsetY: 0
+                      };
+                    });
+                    return {
+                      ...p,
+                      manualFaceRig: {
+                        ...p.manualFaceRig,
+                        handles: resetHandles
+                      }
+                    };
+                  })
+                }
+              >
+                捏脸归零
+              </button>
+            </div>
+
+            {rig && (
+              <StudioSlider
+                label="牵引范围"
+                value={Math.round(rig.influenceScale * 100)}
+                min={50}
+                max={180}
+                defaultValue={100}
+                onChange={(v) =>
+                  updateStateLive((p) =>
+                    p.manualFaceRig
+                      ? {
+                          ...p,
+                          manualFaceRig: {
+                            ...p.manualFaceRig,
+                            influenceScale: v / 100
+                          }
+                        }
+                      : p
+                  )
+                }
+                onCommit={() => commitStateChange()}
+              />
+            )}
+          </>
+        )}
+
+        {sculptSubMode === 'calibrate' && (
+          <>
+            <div className="panel-hint" style={{ marginBottom: 8 }}>
+              校准模式不会拉伸画面：按住中心十字准星可整体移动骨架，拖动蓝色锚点对齐侧脸/遮挡脸五官（校准后「五官」自动滑块也会同步生效）
+            </div>
+            <div className="chip-scroll-row">
+              <button
+                className="mini-chip"
+                onClick={() => onScaleManualRig(1.1)}
+              >
+                骨架放大 +
+              </button>
+              <button
+                className="mini-chip"
+                onClick={() => onScaleManualRig(0.91)}
+              >
+                骨架缩小 -
+              </button>
+              <button
+                className="mini-chip active"
+                onClick={onResetManualRigToFace}
+              >
+                重新自动贴合人脸
+              </button>
+            </div>
+          </>
+        )}
+
+        {sculptSubMode === 'freePush' && (
+          <>
+            <div className="panel-hint" style={{ marginBottom: 8 }}>
+              无需点中固定控制点，直接在面部任意位置单指轻推即可自由塑形；双指可随时放大精修
+            </div>
+            <StudioSlider
+              label="推脸笔径"
+              value={Math.round(liquifyRadius * 1000)}
+              min={25}
+              max={200}
+              defaultValue={85}
+              onChange={(v) => setLiquifyRadius(v / 1000)}
+              onCommit={() => {}}
+            />
+            <StudioSlider
+              label="推脸力度"
+              value={Math.round(liquifyStrength * 100)}
+              min={10}
+              max={100}
+              defaultValue={55}
+              onChange={(v) => setLiquifyStrength(v / 100)}
+              onCommit={() => {}}
+            />
+          </>
+        )}
+
+        {(sculptSubMode === 'freeze' || sculptSubMode === 'unfreeze') && (
+          <>
+            <div className="panel-hint" style={{ marginBottom: 8 }}>
+              涂抹红色冻结保护区（如背景门框、墙线、眼镜），捏脸或调五官时被保护区域将 100% 锁定不发生弯曲变形
+            </div>
+            <StudioSlider
+              label="画笔大小"
+              value={Math.round(freezeBrushRadius * 1000)}
+              min={20}
+              max={180}
+              defaultValue={65}
+              onChange={(v) => setFreezeBrushRadius(v / 1000)}
+              onCommit={() => {}}
+            />
+            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+              <button
+                className="mini-chip danger"
+                disabled={!hasFreeze}
+                onClick={() =>
+                  commitStateChange((p) => ({
+                    ...p,
+                    freezeMask: new Uint8Array(LIQUIFY_GRID_SIZE * LIQUIFY_GRID_SIZE)
+                  }))
+                }
+              >
+                清空全部冻结保护
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
   // 6. AUTO FACIAL RESHAPE
   if (activeTab === 'reshape') {
     const r = state.reshape;
@@ -628,7 +852,9 @@ export const BottomToolPanels: React.FC<BottomToolPanelsProps> = ({
               ? '正在本地识别人脸关键点...'
               : faceCount > 0
               ? `已识别 ${faceCount} 张人脸 (478点高精度网格)`
-              : '未检出正脸 · 可切至「液化」手动推脸'}
+              : state.manualFaceRig
+              ? '已联动「捏脸」手动骨架 · 五官滑块已生效'
+              : '未检出正脸 · 可点「捏脸」手动定位五官'}
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
             {faceCount > 0 && (

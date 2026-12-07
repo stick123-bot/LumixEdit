@@ -3,7 +3,10 @@ import {
   EditorState,
   FilterPresetDefinition,
   HSLChannelKey,
-  HSLChannelValues
+  HSLChannelValues,
+  ManualFaceRig,
+  SculptHandleId,
+  SculptHandleNode
 } from '../types/editor';
 
 export const LIQUIFY_GRID_SIZE = 96;
@@ -110,7 +113,21 @@ export function createDefaultEditorState(): EditorState {
       watermarkText: '亚乐修图 · YALE',
       watermarkOpacity: 75
     },
-    liquifyGrid: new Float32Array(LIQUIFY_GRID_SIZE * LIQUIFY_GRID_SIZE * 2)
+    liquifyGrid: new Float32Array(LIQUIFY_GRID_SIZE * LIQUIFY_GRID_SIZE * 2),
+    manualFaceRig: null,
+    freezeMask: new Uint8Array(LIQUIFY_GRID_SIZE * LIQUIFY_GRID_SIZE)
+  };
+}
+
+export function cloneManualFaceRig(rig: ManualFaceRig | null): ManualFaceRig | null {
+  if (!rig) return null;
+  const clonedHandles = {} as Record<SculptHandleId, SculptHandleNode>;
+  (Object.keys(rig.handles) as SculptHandleId[]).forEach((k) => {
+    clonedHandles[k] = { ...rig.handles[k] };
+  });
+  return {
+    influenceScale: rig.influenceScale,
+    handles: clonedHandles
   };
 }
 
@@ -143,7 +160,9 @@ export function cloneEditorState(state: EditorState): EditorState {
     })),
     overlays: state.overlays.map((o) => ({ ...o })),
     frameWatermark: { ...state.frameWatermark },
-    liquifyGrid: new Float32Array(state.liquifyGrid)
+    liquifyGrid: new Float32Array(state.liquifyGrid),
+    manualFaceRig: cloneManualFaceRig(state.manualFaceRig),
+    freezeMask: new Uint8Array(state.freezeMask)
   };
 }
 

@@ -4,6 +4,7 @@ export type MainTabId =
   | 'hsl'
   | 'filter'
   | 'beauty'
+  | 'sculpt'
   | 'reshape'
   | 'liquify'
   | 'heal'
@@ -116,6 +117,49 @@ export interface FaceLandmarkPoint {
 
 export type LiquifyMode = 'push' | 'bloat' | 'pucker' | 'restore';
 
+export type SculptHandleId =
+  | 'forehead'
+  | 'browL'
+  | 'browR'
+  | 'eyeL'
+  | 'eyeR'
+  | 'eyeTailL'
+  | 'eyeTailR'
+  | 'cheekboneL'
+  | 'cheekboneR'
+  | 'cheekL'
+  | 'cheekR'
+  | 'jawL'
+  | 'jawR'
+  | 'chin'
+  | 'noseWingL'
+  | 'noseWingR'
+  | 'noseTip'
+  | 'mouthL'
+  | 'mouthR';
+
+export type SculptSubMode =
+  | 'drag'
+  | 'calibrate'
+  | 'freePush'
+  | 'freeze'
+  | 'unfreeze';
+
+export interface SculptHandleNode {
+  id: SculptHandleId;
+  label: string;
+  baseX: number; // 0 .. 1 in source image UV
+  baseY: number; // 0 .. 1 in source image UV
+  offsetX: number; // user-dragged displacement in source image UV
+  offsetY: number;
+  radiusScale: number; // relative to faceWidth
+}
+
+export interface ManualFaceRig {
+  influenceScale: number; // 0.5 .. 1.8
+  handles: Record<SculptHandleId, SculptHandleNode>;
+}
+
 export interface HealingSpot {
   id: string;
   x: number; // 0 .. 1 in source image
@@ -217,6 +261,10 @@ export interface EditorState {
   frameWatermark: FrameAndWatermarkParams;
   /** 96x96 * 2 UV displacement field for manual liquify */
   liquifyGrid: Float32Array;
+  /** 19-point interactive manual face sculpting rig */
+  manualFaceRig: ManualFaceRig | null;
+  /** 96x96 freeze protection mask (0 = movable, 255 = frozen) */
+  freezeMask: Uint8Array;
 }
 
 export interface FilterPresetDefinition {

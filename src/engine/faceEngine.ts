@@ -4,6 +4,9 @@ import {
   FaceLandmarkPoint,
   FaceReshapeParams,
   LiquifyMode,
+  ManualFaceRig,
+  SculptHandleId,
+  SculptHandleNode,
   TransformParams
 } from '../types/editor';
 
@@ -316,24 +319,263 @@ export function hasAnyReshape(r: FaceReshapeParams): boolean {
   );
 }
 
+export const SCULPT_SYMMETRY_PAIRS: Partial<Record<SculptHandleId, SculptHandleId>> = {
+  browL: 'browR',
+  browR: 'browL',
+  eyeL: 'eyeR',
+  eyeR: 'eyeL',
+  eyeTailL: 'eyeTailR',
+  eyeTailR: 'eyeTailL',
+  cheekboneL: 'cheekboneR',
+  cheekboneR: 'cheekboneL',
+  cheekL: 'cheekR',
+  cheekR: 'cheekL',
+  jawL: 'jawR',
+  jawR: 'jawL',
+  noseWingL: 'noseWingR',
+  noseWingR: 'noseWingL',
+  mouthL: 'mouthR',
+  mouthR: 'mouthL'
+};
+
+export function createManualFaceRigFromLandmarks(
+  faces: FaceLandmarkPoint[][],
+  imgAspect = 0.75
+): ManualFaceRig {
+  const makeNode = (
+    id: SculptHandleId,
+    label: string,
+    x: number,
+    y: number,
+    radiusScale: number
+  ): SculptHandleNode => ({
+    id,
+    label,
+    baseX: x,
+    baseY: y,
+    offsetX: 0,
+    offsetY: 0,
+    radiusScale
+  });
+
+  if (faces.length > 0 && faces[0].length >= 400) {
+    const lm = faces[0];
+    const eyeLCenter = lm[468] ?? {
+      x: (lm[33].x + lm[133].x) * 0.5,
+      y: (lm[159].y + lm[145].y) * 0.5
+    };
+    const eyeRCenter = lm[473] ?? {
+      x: (lm[362].x + lm[263].x) * 0.5,
+      y: (lm[386].y + lm[374].y) * 0.5
+    };
+
+    return {
+      influenceScale: 1.0,
+      handles: {
+        forehead: makeNode('forehead', '额头', lm[10].x, lm[10].y, 0.42),
+        browL: makeNode('browL', '左眉', lm[105].x, lm[105].y, 0.22),
+        browR: makeNode('browR', '右眉', lm[334].x, lm[334].y, 0.22),
+        eyeL: makeNode('eyeL', '左眼', eyeLCenter.x, eyeLCenter.y, 0.22),
+        eyeR: makeNode('eyeR', '右眼', eyeRCenter.x, eyeRCenter.y, 0.22),
+        eyeTailL: makeNode('eyeTailL', '左眼尾', lm[33].x, lm[33].y, 0.17),
+        eyeTailR: makeNode('eyeTailR', '右眼尾', lm[263].x, lm[263].y, 0.17),
+        cheekboneL: makeNode('cheekboneL', '左颧骨', lm[116].x, lm[116].y, 0.30),
+        cheekboneR: makeNode('cheekboneR', '右颧骨', lm[345].x, lm[345].y, 0.30),
+        cheekL: makeNode('cheekL', '左脸颊', lm[132].x, lm[132].y, 0.38),
+        cheekR: makeNode('cheekR', '右脸颊', lm[361].x, lm[361].y, 0.38),
+        jawL: makeNode('jawL', '左下颌', lm[172].x, lm[172].y, 0.35),
+        jawR: makeNode('jawR', '右下颌', lm[397].x, lm[397].y, 0.35),
+        chin: makeNode('chin', '下巴', lm[152].x, lm[152].y, 0.38),
+        noseWingL: makeNode('noseWingL', '左鼻翼', lm[129].x, lm[129].y, 0.17),
+        noseWingR: makeNode('noseWingR', '右鼻翼', lm[358].x, lm[358].y, 0.17),
+        noseTip: makeNode('noseTip', '鼻尖', lm[1].x, lm[1].y, 0.19),
+        mouthL: makeNode('mouthL', '左嘴角', lm[61].x, lm[61].y, 0.18),
+        mouthR: makeNode('mouthR', '右嘴角', lm[291].x, lm[291].y, 0.18)
+      }
+    };
+  }
+
+  // Fallback proportional human facial rig centered in portrait frame
+  const cx = 0.5;
+  const cy = 0.455;
+  const rx = Math.min(0.24, 0.154 / Math.max(0.55, imgAspect));
+  const ry = 0.165;
+
+  return {
+    influenceScale: 1.0,
+    handles: {
+      forehead: makeNode('forehead', '额头', cx, cy - ry * 0.90, 0.42),
+      browL: makeNode('browL', '左眉', cx - rx * 0.49, cy - ry * 0.58, 0.22),
+      browR: makeNode('browR', '右眉', cx + rx * 0.49, cy - ry * 0.58, 0.22),
+      eyeL: makeNode('eyeL', '左眼', cx - rx * 0.47, cy - ry * 0.33, 0.22),
+      eyeR: makeNode('eyeR', '右眼', cx + rx * 0.47, cy - ry * 0.33, 0.22),
+      eyeTailL: makeNode('eyeTailL', '左眼尾', cx - rx * 0.68, cy - ry * 0.33, 0.17),
+      eyeTailR: makeNode('eyeTailR', '右眼尾', cx + rx * 0.68, cy - ry * 0.33, 0.17),
+      cheekboneL: makeNode('cheekboneL', '左颧骨', cx - rx * 0.96, cy - ry * 0.06, 0.30),
+      cheekboneR: makeNode('cheekboneR', '右颧骨', cx + rx * 0.96, cy - ry * 0.06, 0.30),
+      cheekL: makeNode('cheekL', '左脸颊', cx - rx * 0.88, cy + ry * 0.36, 0.38),
+      cheekR: makeNode('cheekR', '右脸颊', cx + rx * 0.88, cy + ry * 0.36, 0.38),
+      jawL: makeNode('jawL', '左下颌', cx - rx * 0.64, cy + ry * 0.71, 0.35),
+      jawR: makeNode('jawR', '右下颌', cx + rx * 0.64, cy + ry * 0.71, 0.35),
+      chin: makeNode('chin', '下巴', cx, cy + ry * 0.97, 0.38),
+      noseWingL: makeNode('noseWingL', '左鼻翼', cx - rx * 0.18, cy + ry * 0.10, 0.17),
+      noseWingR: makeNode('noseWingR', '右鼻翼', cx + rx * 0.18, cy + ry * 0.10, 0.17),
+      noseTip: makeNode('noseTip', '鼻尖', cx, cy + ry * 0.10, 0.19),
+      mouthL: makeNode('mouthL', '左嘴角', cx - rx * 0.29, cy + ry * 0.39, 0.18),
+      mouthR: makeNode('mouthR', '右嘴角', cx + rx * 0.29, cy + ry * 0.39, 0.18)
+    }
+  };
+}
+
+export function buildSyntheticLandmarksFromRig(rig: ManualFaceRig): FaceLandmarkPoint[] {
+  const pts: FaceLandmarkPoint[] = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5 }));
+  const h = rig.handles;
+  const setPt = (indices: number[], node: SculptHandleNode) => {
+    for (const idx of indices) {
+      pts[idx] = { x: node.baseX, y: node.baseY };
+    }
+  };
+
+  setPt([10, 109, 338], h.forehead);
+  setPt([152], h.chin);
+  setPt([1, 2], h.noseTip);
+  setPt([234, 127, 116], h.cheekboneL);
+  setPt([454, 356, 345], h.cheekboneR);
+  setPt([93, 132, 58], h.cheekL);
+  setPt([323, 361, 288], h.cheekR);
+  setPt([172, 136, 150, 149, 176], h.jawL);
+  setPt([397, 365, 379, 378, 400], h.jawR);
+  setPt([468, 159, 145], h.eyeL);
+  setPt([473, 386, 374], h.eyeR);
+  setPt([33], h.eyeTailL);
+  setPt([263], h.eyeTailR);
+  pts[133] = { x: h.eyeL.baseX * 2 - h.eyeTailL.baseX, y: h.eyeL.baseY };
+  pts[362] = { x: h.eyeR.baseX * 2 - h.eyeTailR.baseX, y: h.eyeR.baseY };
+  setPt([129], h.noseWingL);
+  setPt([358], h.noseWingR);
+  setPt([61], h.mouthL);
+  setPt([291], h.mouthR);
+  pts[0] = {
+    x: (h.mouthL.baseX + h.mouthR.baseX) * 0.5,
+    y: (h.mouthL.baseY + h.mouthR.baseY) * 0.5 - 0.01
+  };
+  pts[17] = {
+    x: (h.mouthL.baseX + h.mouthR.baseX) * 0.5,
+    y: (h.mouthL.baseY + h.mouthR.baseY) * 0.5 + 0.01
+  };
+  return pts;
+}
+
+export function updateRigHandleOffsetWithSymmetry(
+  rig: ManualFaceRig,
+  handleId: SculptHandleId,
+  newOffsetX: number,
+  newOffsetY: number,
+  symmetry: boolean,
+  imgAspect: number
+): ManualFaceRig {
+  const nextHandles = { ...rig.handles };
+  nextHandles[handleId] = {
+    ...nextHandles[handleId],
+    offsetX: Math.max(-0.22, Math.min(0.22, newOffsetX)),
+    offsetY: Math.max(-0.22, Math.min(0.22, newOffsetY))
+  };
+
+  const twinId = SCULPT_SYMMETRY_PAIRS[handleId];
+  if (symmetry && twinId) {
+    const fh = rig.handles.forehead;
+    const ch = rig.handles.chin;
+    const ax = (ch.baseX - fh.baseX) * imgAspect;
+    const ay = ch.baseY - fh.baseY;
+    const len = Math.max(0.01, Math.hypot(ax, ay));
+    const ux = ax / len;
+    const uy = ay / len;
+    // Perpendicular right vector
+    const px = -uy;
+    const py = ux;
+
+    const dxA = nextHandles[handleId].offsetX * imgAspect;
+    const dyA = nextHandles[handleId].offsetY;
+
+    const along = dxA * ux + dyA * uy;
+    const across = dxA * px + dyA * py;
+
+    // Mirror across the forehead-chin centerline
+    const mirA_X = along * ux - across * px;
+    const mirA_Y = along * uy - across * py;
+
+    nextHandles[twinId] = {
+      ...nextHandles[twinId],
+      offsetX: Math.max(-0.22, Math.min(0.22, mirA_X / Math.max(0.25, imgAspect))),
+      offsetY: Math.max(-0.22, Math.min(0.22, mirA_Y))
+    };
+  }
+
+  return {
+    ...rig,
+    handles: nextHandles
+  };
+}
+
+export function translateOrScaleManualRig(
+  rig: ManualFaceRig,
+  dxUV: number,
+  dyUV: number,
+  scaleFactor = 1.0
+): ManualFaceRig {
+  const keys = Object.keys(rig.handles) as SculptHandleId[];
+  let cx = 0;
+  let cy = 0;
+  for (const k of keys) {
+    cx += rig.handles[k].baseX;
+    cy += rig.handles[k].baseY;
+  }
+  cx /= keys.length;
+  cy /= keys.length;
+
+  const nextHandles = { ...rig.handles };
+  for (const k of keys) {
+    const node = rig.handles[k];
+    const nx = (node.baseX - cx) * scaleFactor + cx + dxUV;
+    const ny = (node.baseY - cy) * scaleFactor + cy + dyUV;
+    nextHandles[k] = {
+      ...node,
+      baseX: Math.max(0.02, Math.min(0.98, nx)),
+      baseY: Math.max(0.02, Math.min(0.98, ny))
+    };
+  }
+
+  return {
+    ...rig,
+    handles: nextHandles
+  };
+}
+
 /**
- * Combines manual liquify grid + automatic 478-landmark facial reshaping into a single 96x96 UV field.
+ * Combines manual liquify grid + automatic 478-landmark facial reshaping
+ * + 19-point manual face sculpting rig + freeze mask protection into a single 96x96 UV field.
  */
 export function computeCombinedWarpGrid(
   manualLiquifyGrid: Float32Array,
   reshape: FaceReshapeParams,
   faces: FaceLandmarkPoint[][],
   imgWidth: number,
-  imgHeight: number
+  imgHeight: number,
+  manualFaceRig?: ManualFaceRig | null,
+  freezeMask?: Uint8Array | null
 ): Float32Array {
   const combined = new Float32Array(manualLiquifyGrid);
-  if (!faces.length || !hasAnyReshape(reshape)) {
-    return combined;
-  }
-
   const aspect = imgWidth / Math.max(1, imgHeight);
 
-  for (const lm of faces) {
+  const effectiveFaces =
+    faces.length > 0
+      ? faces
+      : manualFaceRig
+      ? [buildSyntheticLandmarksFromRig(manualFaceRig)]
+      : [];
+
+  if (effectiveFaces.length > 0 && hasAnyReshape(reshape)) {
+    for (const lm of effectiveFaces) {
     if (lm.length < 400) continue;
 
     // Face local axes & scale (handles tilted heads naturally!)
@@ -513,8 +755,153 @@ export function computeCombinedWarpGrid(
       addLocalPushWarp(combined, lm[291].x, lm[291].y, mxR, myR, faceWidth * 0.15, aspect);
     }
   }
+  }
+
+  // Apply 19-point manual face sculpting handle displacements
+  if (manualFaceRig) {
+    const h = manualFaceRig.handles;
+    const faceWidth = Math.max(
+      0.06,
+      Math.hypot(
+        (h.cheekboneR.baseX - h.cheekboneL.baseX) * aspect,
+        h.cheekboneR.baseY - h.cheekboneL.baseY
+      )
+    );
+    const keys = Object.keys(h) as SculptHandleId[];
+    for (const k of keys) {
+      const node = h[k];
+      if (Math.abs(node.offsetX) > 1e-5 || Math.abs(node.offsetY) > 1e-5) {
+        const radiusAspect = faceWidth * node.radiusScale * manualFaceRig.influenceScale;
+        addLocalPushWarp(
+          combined,
+          node.baseX,
+          node.baseY,
+          node.offsetX,
+          node.offsetY,
+          radiusAspect,
+          aspect
+        );
+      }
+    }
+  }
+
+  // Apply Freeze Protection Mask (frozen cells remain 100% locked against all warping)
+  if (freezeMask && freezeMask.length === LIQUIFY_GRID_SIZE * LIQUIFY_GRID_SIZE) {
+    const total = LIQUIFY_GRID_SIZE * LIQUIFY_GRID_SIZE;
+    for (let i = 0; i < total; i++) {
+      const f = freezeMask[i];
+      if (f > 0) {
+        const keep = 1 - f / 255;
+        combined[i * 2] *= keep;
+        combined[i * 2 + 1] *= keep;
+      }
+    }
+  }
 
   return combined;
+}
+
+/**
+ * Forward maps source image UV (0..1) to cropped/transformed output canvas UV (0..1)
+ * so facial control points & freeze masks render at exact visual locations.
+ */
+export function sourceUVToOutputUV(
+  srcX: number,
+  srcY: number,
+  transform: TransformParams,
+  outAspect: number
+): { x: number; y: number } {
+  let px = srcX;
+  let py = srcY;
+
+  const rot = ((transform.rotate90 % 360) + 360) % 360;
+  if (rot === 90) {
+    px = 1 - srcY;
+    py = srcX;
+  } else if (rot === 180) {
+    px = 1 - srcX;
+    py = 1 - srcY;
+  } else if (rot === 270) {
+    px = srcY;
+    py = 1 - srcX;
+  }
+
+  if (transform.flipX) px = 1 - px;
+  if (transform.flipY) py = 1 - py;
+
+  let cx = (px - 0.5) * outAspect;
+  let cy = py - 0.5;
+
+  const angleRad = (transform.fineAngle * Math.PI) / 180;
+  if (Math.abs(angleRad) > 0.0005) {
+    const s = Math.sin(angleRad);
+    const cs = Math.cos(angleRad);
+    const rx = cx * cs - cy * s;
+    const ry = cx * s + cy * cs;
+    const zoom =
+      1.0 / (Math.abs(cs) + Math.abs(Math.sin(-angleRad)) * Math.max(outAspect, 1.0 / Math.max(0.2, outAspect)) * 0.32);
+    cx = rx / zoom;
+    cy = ry / zoom;
+  }
+
+  px = cx / outAspect + 0.5;
+  py = cy + 0.5;
+
+  return {
+    x: (px - transform.crop.x) / Math.max(1e-4, transform.crop.w),
+    y: (py - transform.crop.y) / Math.max(1e-4, transform.crop.h)
+  };
+}
+
+/**
+ * Paints freeze (protect) or unfreeze (erase protection) onto the 96x96 freezeMask.
+ */
+export function applyFreezeMaskBrushStep(
+  freezeMask: Uint8Array,
+  isFreeze: boolean,
+  srcX: number,
+  srcY: number,
+  radiusNorm: number,
+  imgWidth: number,
+  imgHeight: number
+): void {
+  const aspect = imgWidth / Math.max(1, imgHeight);
+  const rSq = radiusNorm * radiusNorm;
+  if (rSq < 1e-7) return;
+
+  const rxUV = radiusNorm / Math.max(0.25, aspect);
+  const ryUV = radiusNorm;
+
+  const gxMin = Math.max(0, Math.floor((srcX - rxUV) * (LIQUIFY_GRID_SIZE - 1)));
+  const gxMax = Math.min(
+    LIQUIFY_GRID_SIZE - 1,
+    Math.ceil((srcX + rxUV) * (LIQUIFY_GRID_SIZE - 1))
+  );
+  const gyMin = Math.max(0, Math.floor((srcY - ryUV) * (LIQUIFY_GRID_SIZE - 1)));
+  const gyMax = Math.min(
+    LIQUIFY_GRID_SIZE - 1,
+    Math.ceil((srcY + ryUV) * (LIQUIFY_GRID_SIZE - 1))
+  );
+
+  for (let gy = gyMin; gy <= gyMax; gy++) {
+    const v = gy / (LIQUIFY_GRID_SIZE - 1);
+    const dy = v - srcY;
+    for (let gx = gxMin; gx <= gxMax; gx++) {
+      const u = gx / (LIQUIFY_GRID_SIZE - 1);
+      const dxAspect = (u - srcX) * aspect;
+      const distSq = dxAspect * dxAspect + dy * dy;
+      if (distSq >= rSq) continue;
+
+      const falloff = 1 - distSq / rSq;
+      const delta = Math.round(falloff * 185);
+      const idx = gy * LIQUIFY_GRID_SIZE + gx;
+      if (isFreeze) {
+        freezeMask[idx] = Math.min(255, freezeMask[idx] + delta);
+      } else {
+        freezeMask[idx] = Math.max(0, freezeMask[idx] - delta);
+      }
+    }
+  }
 }
 
 /**

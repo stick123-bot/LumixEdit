@@ -48,7 +48,7 @@ export const App: React.FC = () => {
   const handleStartDemo = () => {
     const demoUrl = createDemoPortraitDataUrl();
     setPhotoDataUrl(demoUrl);
-    setEditorInitialTab('beauty');
+    setEditorInitialTab('sculpt');
     setScreen('editor');
     triggerLightHaptic();
   };
@@ -145,9 +145,9 @@ export const App: React.FC = () => {
             <Wand2 size={21} />
           </div>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>人像美颜精修</div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>人像美颜捏脸</div>
             <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 3 }}>
-              磨皮冷白 · 瘦脸大眼 · 液化祛痘
+              19点手动捏脸 · 磨皮瘦脸 · 祛痘
             </div>
           </div>
         </button>

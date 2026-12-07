@@ -9,6 +9,7 @@ import {
   Frame,
   Palette,
   Redo2,
+  ScanFace,
   Sliders,
   Smile,
   Sparkles,
@@ -20,15 +21,23 @@ import {
 } from 'lucide-react';
 import {
   cloneEditorState,
-  createDefaultEditorState
+  cloneManualFaceRig,
+  createDefaultEditorState,
+  LIQUIFY_GRID_SIZE
 } from '../constants/presets';
 import { renderCompositeOutput } from '../engine/compositeEngine';
 import {
+  applyFreezeMaskBrushStep,
   applyLiquifyBrushStep,
   buildFaceFeatureMaskCanvas,
   computeCombinedWarpGrid,
+  createManualFaceRigFromLandmarks,
   detectFacesInImage,
-  outputUVToSourceUV
+  outputUVToSourceUV,
+  SCULPT_SYMMETRY_PAIRS,
+  sourceUVToOutputUV,
+  translateOrScaleManualRig,
+  updateRigHandleOffsetWithSymmetry
 } from '../engine/faceEngine';
 import {
   applyHealingSpotsToCanvas,
@@ -43,7 +52,10 @@ import {
   EditorState,
   FaceLandmarkPoint,
   LiquifyMode,
-  MainTabId
+  MainTabId,
+  ManualFaceRig,
+  SculptHandleId,
+  SculptSubMode
 } from '../types/editor';
 import { saveOrShareCanvasImage, triggerLightHaptic } from '../utils/nativeBridge';
 import { BottomToolPanels } from './BottomToolPanels';
@@ -64,6 +76,7 @@ const MAIN_TABS: Array<{
   { id: 'hsl', label: 'HSL', icon: <Palette size={18} /> },
   { id: 'filter', label: '滤镜', icon: <Sparkles size={18} /> },
   { id: 'beauty', label: '美肤', icon: <Wand2 size={18} /> },
+  { id: 'sculpt', label: '捏脸', icon: <ScanFace size={18} /> },
   { id: 'reshape', label: '五官', icon: <Smile size={18} /> },
   { id: 'liquify', label: '液化', icon: <Droplet size={18} /> },
   { id: 'heal', label: '祛痘', icon: <Sparkles size={18} /> },
@@ -98,6 +111,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
   // Viewport Zoom & Pan
   const [viewZoom, setViewZoom] = useState<number>(1);
   const [viewPan, setViewPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  // Manual Face Sculpting (手动捏脸) local UI states
+  const [sculptSubMode, setSculptSubMode] = useState<SculptSubMode>('drag');
+  const [sculptSymmetry, setSculptSymmetry] = useState<boolean>(true);
+  const [showSculptOverlay, setShowSculptOverlay] = useState<boolean>(true);
+  const [selectedSculptHandle, setSelectedSculptHandle] =
+    useState<SculptHandleId | null>(null);
+  const [freezeBrushRadius, setFreezeBrushRadius] = useState<number>(0.065);
 
   // Tool local settings
   const [liquifyMode, setLiquifyMode] = useState<LiquifyMode>('push');
@@ -160,6 +181,27 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
         lastSrcY: number;
         preStrokeGrid: Float32Array;
         moved: boolean;
+      }
+    | {
+        type: 'sculpt-handle';
+        handleId: SculptHandleId;
+        mode: 'drag' | 'calibrate';
+        startSrcX: number;
+        startSrcY: number;
+        preRig: ManualFaceRig;
+        moved: boolean;
+      }
+    | {
+        type: 'sculpt-rig-translate';
+        startSrcX: number;
+        startSrcY: number;
+        preRig: ManualFaceRig;
+        moved: boolean;
+      }
+    | {
+        type: 'freeze-brush';
+        isFreeze: boolean;
+        preFreeze: Uint8Array;
       }
     | {
         type: 'brush';
@@ -300,6 +342,19 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
       setFaces(detected);
       setFaceLoading(false);
 
+      const autoRig = createManualFaceRigFromLandmarks(
+        detected,
+        img.naturalWidth / Math.max(1, img.naturalHeight)
+      );
+      setState((prev) =>
+        prev.manualFaceRig ? prev : { ...prev, manualFaceRig: autoRig }
+      );
+      setHistory((prevHist) =>
+        prevHist.length === 1 && !prevHist[0].manualFaceRig
+          ? [{ ...prevHist[0], manualFaceRig: cloneManualFaceRig(autoRig) }]
+          : prevHist
+      );
+
       if (engineRef.current) {
         const mask = buildFaceFeatureMaskCanvas(
           detected,
@@ -332,7 +387,17 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     setRenderTick((t) => t + 1);
   }, [state.healingSpots]);
 
-  // Re-upload combined Warp Grid when manual liquify, auto reshape, or faces change
+  // Ensure manualFaceRig exists whenever user enters 'sculpt' tab
+  useEffect(() => {
+    if (activeTab === 'sculpt' && !state.manualFaceRig) {
+      const img = sourceImgRef.current;
+      const aspect = img ? img.naturalWidth / Math.max(1, img.naturalHeight) : 0.75;
+      const autoRig = createManualFaceRigFromLandmarks(faces, aspect);
+      setState((p) => ({ ...p, manualFaceRig: autoRig }));
+    }
+  }, [activeTab, state.manualFaceRig, faces]);
+
+  // Re-upload combined Warp Grid when manual liquify, auto reshape, manual face rig, freeze mask, or faces change
   useEffect(() => {
     const img = sourceImgRef.current;
     const engine = engineRef.current;
@@ -343,10 +408,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
       state.reshape,
       faces,
       img.naturalWidth || 1,
-      img.naturalHeight || 1
+      img.naturalHeight || 1,
+      state.manualFaceRig,
+      state.freezeMask
     );
     engine.uploadWarpField(combined);
-  }, [state.liquifyGrid, state.reshape, faces]);
+  }, [state.liquifyGrid, state.reshape, state.manualFaceRig, state.freezeMask, faces]);
 
   // Main Real-Time Render Effect (60fps GPU + 2D Composite)
   useEffect(() => {
@@ -370,6 +437,212 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
       onAsyncAssetLoaded: () => setRenderTick((t) => t + 1)
     });
     photoRectRef.current = photoRect;
+
+    // Optional: draw Manual Face Sculpting Rig & Freeze Protection Overlay
+    if ((activeTab === 'sculpt' || activeTab === 'liquify') && !compareOriginal) {
+      const ctx = displayCanvas.getContext('2d')!;
+      const outAspect = photoRect.w / Math.max(1, photoRect.h);
+
+      // 1. Draw Freeze Protection Mask if any cell is frozen
+      const hasFrozen = state.freezeMask.some((v) => v > 0);
+      if (hasFrozen) {
+        const fCanvas = document.createElement('canvas');
+        fCanvas.width = LIQUIFY_GRID_SIZE;
+        fCanvas.height = LIQUIFY_GRID_SIZE;
+        const fCtx = fCanvas.getContext('2d')!;
+        const fData = fCtx.createImageData(LIQUIFY_GRID_SIZE, LIQUIFY_GRID_SIZE);
+        const alphaScale =
+          activeTab === 'sculpt' &&
+          (sculptSubMode === 'freeze' || sculptSubMode === 'unfreeze')
+            ? 0.56
+            : 0.24;
+        for (let gy = 0; gy < LIQUIFY_GRID_SIZE; gy++) {
+          for (let gx = 0; gx < LIQUIFY_GRID_SIZE; gx++) {
+            const outUV = {
+              x: gx / (LIQUIFY_GRID_SIZE - 1),
+              y: gy / (LIQUIFY_GRID_SIZE - 1)
+            };
+            const sUV = outputUVToSourceUV(
+              outUV.x,
+              outUV.y,
+              state.transform,
+              outAspect
+            );
+            const sx = Math.min(
+              LIQUIFY_GRID_SIZE - 1,
+              Math.max(0, Math.round(sUV.x * (LIQUIFY_GRID_SIZE - 1)))
+            );
+            const sy = Math.min(
+              LIQUIFY_GRID_SIZE - 1,
+              Math.max(0, Math.round(sUV.y * (LIQUIFY_GRID_SIZE - 1)))
+            );
+            const fv = state.freezeMask[sy * LIQUIFY_GRID_SIZE + sx];
+            const pIdx = (gy * LIQUIFY_GRID_SIZE + gx) * 4;
+            fData.data[pIdx] = 255;
+            fData.data[pIdx + 1] = 48;
+            fData.data[pIdx + 2] = 98;
+            fData.data[pIdx + 3] = Math.round(fv * alphaScale);
+          }
+        }
+        fCtx.putImageData(fData, 0, 0);
+        ctx.save();
+        ctx.drawImage(fCanvas, photoRect.x, photoRect.y, photoRect.w, photoRect.h);
+        ctx.restore();
+      }
+
+      // 2. Draw 19-Point Facial Control Rig in 'sculpt' tab
+      if (
+        activeTab === 'sculpt' &&
+        showSculptOverlay &&
+        (sculptSubMode === 'drag' || sculptSubMode === 'calibrate') &&
+        state.manualFaceRig
+      ) {
+        const rig = state.manualFaceRig;
+        const isCalib = sculptSubMode === 'calibrate';
+        const minSide = Math.min(photoRect.w, photoRect.h);
+
+        const getNodeScreen = (id: SculptHandleId, includeOffset: boolean) => {
+          const n = rig.handles[id];
+          const sx = includeOffset ? n.baseX + n.offsetX : n.baseX;
+          const sy = includeOffset ? n.baseY + n.offsetY : n.baseY;
+          const out = sourceUVToOutputUV(sx, sy, state.transform, outAspect);
+          return {
+            x: photoRect.x + out.x * photoRect.w,
+            y: photoRect.y + out.y * photoRect.h
+          };
+        };
+
+        ctx.save();
+        // Clip inside photoRect
+        ctx.beginPath();
+        ctx.rect(photoRect.x, photoRect.y, photoRect.w, photoRect.h);
+        ctx.clip();
+
+        // Subtle contour guide lines
+        const drawChain = (ids: SculptHandleId[], closed = false) => {
+          ctx.beginPath();
+          ids.forEach((id, idx) => {
+            const p = getNodeScreen(id, !isCalib);
+            if (idx === 0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+          });
+          if (closed) ctx.closePath();
+          ctx.stroke();
+        };
+
+        ctx.lineWidth = Math.max(1.4, minSide * 0.0024);
+        ctx.strokeStyle = isCalib
+          ? 'rgba(56, 189, 248, 0.55)'
+          : 'rgba(255, 130, 182, 0.45)';
+        ctx.setLineDash([6, 5]);
+
+        drawChain(
+          [
+            'forehead',
+            'cheekboneR',
+            'cheekR',
+            'jawR',
+            'chin',
+            'jawL',
+            'cheekL',
+            'cheekboneL'
+          ],
+          true
+        );
+        drawChain(['browL', 'eyeTailL', 'eyeL']);
+        drawChain(['browR', 'eyeTailR', 'eyeR']);
+        drawChain(['forehead', 'noseTip', 'chin']);
+        drawChain(['noseWingL', 'noseTip', 'noseWingR']);
+        drawChain(['mouthL', 'mouthR']);
+        ctx.setLineDash([]);
+
+        // In calibrate mode, draw center crosshair handle for whole-rig drag
+        if (isCalib) {
+          const keys = Object.keys(rig.handles) as SculptHandleId[];
+          let cx = 0;
+          let cy = 0;
+          keys.forEach((k) => {
+            const p = getNodeScreen(k, false);
+            cx += p.x;
+            cy += p.y;
+          });
+          cx /= keys.length;
+          cy /= keys.length;
+
+          const cr = Math.max(13, minSide * 0.025);
+          ctx.fillStyle = 'rgba(14, 165, 233, 0.25)';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = Math.max(2, minSide * 0.003);
+          ctx.beginPath();
+          ctx.arc(cx, cy, cr, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(cx - cr * 0.65, cy);
+          ctx.lineTo(cx + cr * 0.65, cy);
+          ctx.moveTo(cx, cy - cr * 0.65);
+          ctx.lineTo(cx, cy + cr * 0.65);
+          ctx.stroke();
+        }
+
+        // Draw each of the 19 handles + pull vector arrow
+        const keys = Object.keys(rig.handles) as SculptHandleId[];
+        const nodeR = Math.max(5.5, minSide * 0.011);
+
+        for (const k of keys) {
+          const node = rig.handles[k];
+          const baseP = getNodeScreen(k, false);
+          const curP = getNodeScreen(k, !isCalib);
+          const isSel = selectedSculptHandle === k;
+
+          // Pull vector from base anchor to current sculpted point
+          if (
+            !isCalib &&
+            (Math.abs(node.offsetX) > 1e-4 || Math.abs(node.offsetY) > 1e-4)
+          ) {
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = Math.max(2, minSide * 0.0032);
+            ctx.beginPath();
+            ctx.moveTo(baseP.x, baseP.y);
+            ctx.lineTo(curP.x, curP.y);
+            ctx.stroke();
+
+            ctx.fillStyle = 'rgba(250, 204, 21, 0.65)';
+            ctx.beginPath();
+            ctx.arc(baseP.x, baseP.y, nodeR * 0.48, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          ctx.beginPath();
+          ctx.arc(curP.x, curP.y, isSel ? nodeR * 1.42 : nodeR, 0, Math.PI * 2);
+          ctx.fillStyle = isCalib
+            ? '#38bdf8'
+            : isSel
+            ? '#facc15'
+            : '#ff5e9c';
+          ctx.fill();
+          ctx.lineWidth = Math.max(2, minSide * 0.003);
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+
+          if (isSel) {
+            const fontSize = Math.max(11, Math.round(minSide * 0.024));
+            ctx.font = `700 ${fontSize}px -apple-system, "PingFang SC", sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+            const tw = ctx.measureText(node.label).width + 12;
+            const th = fontSize + 6;
+            ctx.fillRect(curP.x - tw / 2, curP.y - nodeR * 1.8 - th, tw, th);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(node.label, curP.x, curP.y - nodeR * 1.8 - 3);
+          }
+        }
+
+        ctx.restore();
+      }
+    }
 
     // Optional: draw 478 Face Landmarks visualization in reshape tab
     if (showLandmarks && activeTab === 'reshape' && !compareOriginal && faces.length > 0) {
@@ -417,6 +690,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     selectedOverlayId,
     activeTab,
     showLandmarks,
+    sculptSubMode,
+    showSculptOverlay,
+    selectedSculptHandle,
     faces,
     renderTick,
     viewZoom,
@@ -513,6 +789,15 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
       if (interactionRef.current?.type === 'liquify') {
         const revertGrid = interactionRef.current.preStrokeGrid;
         setState((p) => ({ ...p, liquifyGrid: new Float32Array(revertGrid) }));
+      } else if (
+        interactionRef.current?.type === 'sculpt-handle' ||
+        interactionRef.current?.type === 'sculpt-rig-translate'
+      ) {
+        const revertRig = interactionRef.current.preRig;
+        setState((p) => ({ ...p, manualFaceRig: cloneManualFaceRig(revertRig) }));
+      } else if (interactionRef.current?.type === 'freeze-brush') {
+        const revertFreeze = interactionRef.current.preFreeze;
+        setState((p) => ({ ...p, freezeMask: new Uint8Array(revertFreeze) }));
       } else if (interactionRef.current?.type === 'brush') {
         const revertStrokes = interactionRef.current.preStrokes;
         setState((p) => ({ ...p, brushStrokes: revertStrokes }));
@@ -542,6 +827,126 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
 
     const img = sourceImgRef.current;
     if (!img) return;
+
+    // 0. MANUAL FACE SCULPTING TAB (手动捏脸)
+    if (activeTab === 'sculpt') {
+      const outAspect = photoRectRef.current.w / Math.max(1, photoRectRef.current.h);
+      const rectHeight = norm.rectWidth / Math.max(0.2, outAspect);
+      const srcUV = outputUVToSourceUV(norm.x, norm.y, state.transform, outAspect);
+
+      if (sculptSubMode === 'freePush') {
+        if (norm.x < 0 || norm.x > 1 || norm.y < 0 || norm.y > 1) return;
+        const preGrid = new Float32Array(state.liquifyGrid);
+        interactionRef.current = {
+          type: 'liquify',
+          lastSrcX: srcUV.x,
+          lastSrcY: srcUV.y,
+          preStrokeGrid: preGrid,
+          moved: false
+        };
+        setCursorRing({
+          x: e.clientX,
+          y: e.clientY,
+          diameter: liquifyRadius * 2 * norm.rectWidth
+        });
+        return;
+      }
+
+      if (sculptSubMode === 'freeze' || sculptSubMode === 'unfreeze') {
+        if (norm.x < 0 || norm.x > 1 || norm.y < 0 || norm.y > 1) return;
+        const isFreeze = sculptSubMode === 'freeze';
+        const preFreeze = new Uint8Array(state.freezeMask);
+        const nextFreeze = new Uint8Array(state.freezeMask);
+        applyFreezeMaskBrushStep(
+          nextFreeze,
+          isFreeze,
+          srcUV.x,
+          srcUV.y,
+          freezeBrushRadius,
+          img.naturalWidth,
+          img.naturalHeight
+        );
+        setState((p) => ({ ...p, freezeMask: nextFreeze }));
+        interactionRef.current = {
+          type: 'freeze-brush',
+          isFreeze,
+          preFreeze
+        };
+        setCursorRing({
+          x: e.clientX,
+          y: e.clientY,
+          diameter: freezeBrushRadius * 2 * norm.rectWidth
+        });
+        return;
+      }
+
+      // 'drag' or 'calibrate' handle hit-testing
+      if (state.manualFaceRig && showSculptOverlay) {
+        const rig = state.manualFaceRig;
+        const isCalib = sculptSubMode === 'calibrate';
+        const keys = Object.keys(rig.handles) as SculptHandleId[];
+
+        let bestId: SculptHandleId | null = null;
+        let bestDistPx = 30; // generous 30px finger hit radius
+
+        let sumOutX = 0;
+        let sumOutY = 0;
+
+        for (const k of keys) {
+          const n = rig.handles[k];
+          const sx = isCalib ? n.baseX : n.baseX + n.offsetX;
+          const sy = isCalib ? n.baseY : n.baseY + n.offsetY;
+          const out = sourceUVToOutputUV(sx, sy, state.transform, outAspect);
+          sumOutX += out.x;
+          sumOutY += out.y;
+
+          const dPx = Math.hypot(
+            (norm.x - out.x) * norm.rectWidth,
+            (norm.y - out.y) * rectHeight
+          );
+          if (dPx < bestDistPx) {
+            bestDistPx = dPx;
+            bestId = k;
+          }
+        }
+
+        if (bestId) {
+          setSelectedSculptHandle(bestId);
+          triggerLightHaptic();
+          interactionRef.current = {
+            type: 'sculpt-handle',
+            handleId: bestId,
+            mode: isCalib ? 'calibrate' : 'drag',
+            startSrcX: srcUV.x,
+            startSrcY: srcUV.y,
+            preRig: cloneManualFaceRig(rig)!,
+            moved: false
+          };
+          return;
+        }
+
+        // In calibrate mode, check center crosshair hit for whole-rig move
+        if (isCalib) {
+          const centerOutX = sumOutX / keys.length;
+          const centerOutY = sumOutY / keys.length;
+          const cDistPx = Math.hypot(
+            (norm.x - centerOutX) * norm.rectWidth,
+            (norm.y - centerOutY) * rectHeight
+          );
+          if (cDistPx < 36) {
+            triggerLightHaptic();
+            interactionRef.current = {
+              type: 'sculpt-rig-translate',
+              startSrcX: srcUV.x,
+              startSrcY: srcUV.y,
+              preRig: cloneManualFaceRig(rig)!,
+              moved: false
+            };
+            return;
+          }
+        }
+      }
+    }
 
     // 1. LIQUIFY TOOL
     if (activeTab === 'liquify') {
@@ -758,6 +1163,91 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     const norm = clientToPhotoNorm(e.clientX, e.clientY);
     if (!norm) return;
 
+    if (act.type === 'sculpt-handle') {
+      const img = sourceImgRef.current;
+      if (!img) return;
+      const outAspect = photoRectRef.current.w / Math.max(1, photoRectRef.current.h);
+      const srcUV = outputUVToSourceUV(norm.x, norm.y, state.transform, outAspect);
+      const dx = srcUV.x - act.startSrcX;
+      const dy = srcUV.y - act.startSrcY;
+      act.moved = true;
+
+      if (act.mode === 'calibrate') {
+        const origNode = act.preRig.handles[act.handleId];
+        setState((prev) => {
+          if (!prev.manualFaceRig) return prev;
+          return {
+            ...prev,
+            manualFaceRig: {
+              ...prev.manualFaceRig,
+              handles: {
+                ...prev.manualFaceRig.handles,
+                [act.handleId]: {
+                  ...prev.manualFaceRig.handles[act.handleId],
+                  baseX: Math.max(0.02, Math.min(0.98, origNode.baseX + dx)),
+                  baseY: Math.max(0.02, Math.min(0.98, origNode.baseY + dy))
+                }
+              }
+            }
+          };
+        });
+      } else {
+        const origNode = act.preRig.handles[act.handleId];
+        const imgAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+        const nextRig = updateRigHandleOffsetWithSymmetry(
+          act.preRig,
+          act.handleId,
+          origNode.offsetX + dx,
+          origNode.offsetY + dy,
+          sculptSymmetry,
+          imgAspect
+        );
+        setState((prev) => ({
+          ...prev,
+          manualFaceRig: nextRig
+        }));
+      }
+      return;
+    }
+
+    if (act.type === 'sculpt-rig-translate') {
+      const outAspect = photoRectRef.current.w / Math.max(1, photoRectRef.current.h);
+      const srcUV = outputUVToSourceUV(norm.x, norm.y, state.transform, outAspect);
+      const dx = srcUV.x - act.startSrcX;
+      const dy = srcUV.y - act.startSrcY;
+      act.moved = true;
+      const movedRig = translateOrScaleManualRig(act.preRig, dx, dy, 1.0);
+      setState((prev) => ({
+        ...prev,
+        manualFaceRig: movedRig
+      }));
+      return;
+    }
+
+    if (act.type === 'freeze-brush') {
+      const img = sourceImgRef.current;
+      if (!img) return;
+      const outAspect = photoRectRef.current.w / Math.max(1, photoRectRef.current.h);
+      const srcUV = outputUVToSourceUV(norm.x, norm.y, state.transform, outAspect);
+      const nextFreeze = new Uint8Array(stateRef.current.freezeMask);
+      applyFreezeMaskBrushStep(
+        nextFreeze,
+        act.isFreeze,
+        srcUV.x,
+        srcUV.y,
+        freezeBrushRadius,
+        img.naturalWidth,
+        img.naturalHeight
+      );
+      setState((p) => ({ ...p, freezeMask: nextFreeze }));
+      setCursorRing({
+        x: e.clientX,
+        y: e.clientY,
+        diameter: freezeBrushRadius * 2 * norm.rectWidth
+      });
+      return;
+    }
+
     if (act.type === 'liquify') {
       const img = sourceImgRef.current;
       if (!img) return;
@@ -866,6 +1356,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
 
     if (
       (act.type === 'liquify' && act.moved) ||
+      (act.type === 'sculpt-handle' && act.moved) ||
+      (act.type === 'sculpt-rig-translate' && act.moved) ||
+      act.type === 'freeze-brush' ||
       act.type === 'brush' ||
       act.type === 'overlay-move' ||
       act.type === 'overlay-transform'
@@ -1157,6 +1650,65 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
           faceLoading={faceLoading}
           showLandmarks={showLandmarks}
           setShowLandmarks={setShowLandmarks}
+          sculptSubMode={sculptSubMode}
+          setSculptSubMode={setSculptSubMode}
+          sculptSymmetry={sculptSymmetry}
+          setSculptSymmetry={setSculptSymmetry}
+          showSculptOverlay={showSculptOverlay}
+          setShowSculptOverlay={setShowSculptOverlay}
+          selectedSculptHandle={selectedSculptHandle}
+          onResetManualRigToFace={() => {
+            const img = sourceImgRef.current;
+            const aspect = img
+              ? img.naturalWidth / Math.max(1, img.naturalHeight)
+              : 0.75;
+            const freshRig = createManualFaceRigFromLandmarks(faces, aspect);
+            commitStateChange((p) => ({ ...p, manualFaceRig: freshRig }));
+            showToast(
+              faces.length > 0 ? '已重新贴合识别人脸' : '已重置为标准五官模板'
+            );
+          }}
+          onScaleManualRig={(factor) => {
+            commitStateChange((p) =>
+              p.manualFaceRig
+                ? {
+                    ...p,
+                    manualFaceRig: translateOrScaleManualRig(
+                      p.manualFaceRig,
+                      0,
+                      0,
+                      factor
+                    )
+                  }
+                : p
+            );
+          }}
+          onResetSelectedHandle={() => {
+            if (!selectedSculptHandle) return;
+            commitStateChange((p) => {
+              if (!p.manualFaceRig) return p;
+              const nextHandles = { ...p.manualFaceRig.handles };
+              nextHandles[selectedSculptHandle] = {
+                ...nextHandles[selectedSculptHandle],
+                offsetX: 0,
+                offsetY: 0
+              };
+              const twin = SCULPT_SYMMETRY_PAIRS[selectedSculptHandle];
+              if (sculptSymmetry && twin) {
+                nextHandles[twin] = {
+                  ...nextHandles[twin],
+                  offsetX: 0,
+                  offsetY: 0
+                };
+              }
+              return {
+                ...p,
+                manualFaceRig: { ...p.manualFaceRig, handles: nextHandles }
+              };
+            });
+          }}
+          freezeBrushRadius={freezeBrushRadius}
+          setFreezeBrushRadius={setFreezeBrushRadius}
           liquifyMode={liquifyMode}
           setLiquifyMode={setLiquifyMode}
           liquifyRadius={liquifyRadius}
