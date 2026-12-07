@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Eraser,
   Image as ImageIcon,
   LayoutGrid,
+  Scissors,
   ShieldCheck,
   Sparkles,
-  Wand2
+  Wand2,
+  Zap
 } from 'lucide-react';
 import { CollageStudio } from './components/CollageStudio';
 import { PhotoEditor } from './components/PhotoEditor';
@@ -100,7 +103,7 @@ export const App: React.FC = () => {
         </div>
         <h1 className="brand-title">亚乐修图</h1>
         <p className="brand-subtitle">
-          全套 WebGL2 光学调色、478 点人脸微调液化、祛痘美颜与创意拼图工坊
+          全套 WebGL2 调色、19 点手动捏脸、离线 AI 抠图换底、智能消除笔与超清修复工坊
         </p>
       </div>
 
@@ -169,6 +172,60 @@ export const App: React.FC = () => {
             <div style={{ fontWeight: 700, fontSize: 15 }}>多图拼图工坊</div>
             <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 3 }}>
               2~9宫格海报 · 圆角间距自定义
+            </div>
+          </div>
+        </button>
+
+        <button
+          className="feature-card"
+          onClick={() => openPhotoPicker('aiCutout')}
+        >
+          <div
+            className="feature-icon-wrap"
+            style={{ background: 'rgba(52, 211, 153, 0.16)', color: '#34d399' }}
+          >
+            <Scissors size={21} />
+          </div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>AI 抠图证件照</div>
+            <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 3 }}>
+              一键人像/万物抠图 · 换底描边
+            </div>
+          </div>
+        </button>
+
+        <button
+          className="feature-card"
+          onClick={() => openPhotoPicker('aiErase')}
+        >
+          <div
+            className="feature-icon-wrap"
+            style={{ background: 'rgba(251, 113, 133, 0.16)', color: '#fb7185' }}
+          >
+            <Eraser size={21} />
+          </div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>AI 智能消除笔</div>
+            <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 3 }}>
+              涂抹去路人 · 电线杂物无痕消除
+            </div>
+          </div>
+        </button>
+
+        <button
+          className="feature-card"
+          onClick={() => openPhotoPicker('aiEnhance')}
+        >
+          <div
+            className="feature-icon-wrap"
+            style={{ background: 'rgba(99, 102, 241, 0.16)', color: '#818cf8' }}
+          >
+            <Zap size={21} />
+          </div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>画质与老照片修复</div>
+            <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 3 }}>
+              2×超分 · 去雾去黄 · 黑白上色
             </div>
           </div>
         </button>

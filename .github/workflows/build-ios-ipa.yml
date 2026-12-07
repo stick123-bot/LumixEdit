@@ -23,13 +23,21 @@ jobs:
       - name: Install npm dependencies
         run: npm install
 
-      - name: Ensure offline MediaPipe WASM and FaceLandmarker model
+      - name: Ensure offline MediaPipe WASM and AI models
         run: |
           mkdir -p public/mediapipe
           cp -rf node_modules/@mediapipe/tasks-vision/wasm public/mediapipe/wasm
           if [ ! -f public/mediapipe/face_landmarker.task ]; then
             curl -L -s -o public/mediapipe/face_landmarker.task \
               https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          fi
+          if [ ! -f public/mediapipe/selfie_segmenter.tflite ]; then
+            curl -L -s -o public/mediapipe/selfie_segmenter.tflite \
+              https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite
+          fi
+          if [ ! -f public/mediapipe/magic_touch.tflite ]; then
+            curl -L -s -o public/mediapipe/magic_touch.tflite \
+              https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite
           fi
 
       - name: Build web bundle and sync Capacitor iOS

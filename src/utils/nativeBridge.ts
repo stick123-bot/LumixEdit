@@ -24,14 +24,20 @@ export async function triggerLightHaptic(): Promise<void> {
 
 export async function saveOrShareCanvasImage(
   canvas: HTMLCanvasElement,
-  filenamePrefix = '亚乐修图'
+  filenamePrefix = '亚乐修图',
+  format: 'jpeg' | 'png' = 'jpeg'
 ): Promise<{ method: 'native-share' | 'web-share' | 'download'; dataUrl: string }> {
   const timestamp = new Date()
     .toISOString()
     .replace(/[-:T]/g, '')
     .slice(0, 14);
-  const fileName = `${filenamePrefix}_${timestamp}.jpg`;
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.96);
+  const ext = format === 'png' ? 'png' : 'jpg';
+  const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+  const fileName = `${filenamePrefix}_${timestamp}.${ext}`;
+  const dataUrl =
+    format === 'png'
+      ? canvas.toDataURL('image/png')
+      : canvas.toDataURL('image/jpeg', 0.96);
 
   // 1. Native Capacitor iOS App: write to Cache and open native iOS Share Sheet ("存储图像" -> 系统相册)
   if (Capacitor.isNativePlatform()) {
@@ -55,10 +61,10 @@ export async function saveOrShareCanvasImage(
   // 2. iOS Safari / PWA Web Share Level 2 with File object
   try {
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.96)
+      canvas.toBlob((b) => resolve(b), mime, format === 'png' ? undefined : 0.96)
     );
     if (blob && typeof navigator !== 'undefined' && navigator.canShare) {
-      const file = new File([blob], fileName, { type: 'image/jpeg' });
+      const file = new File([blob], fileName, { type: mime });
       if (navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],

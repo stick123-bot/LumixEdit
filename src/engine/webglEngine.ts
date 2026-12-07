@@ -80,6 +80,15 @@ uniform float u_whitenTeeth;
 uniform float u_darkCircles;
 uniform float u_contour;
 
+// Phase 3 AI Enhance & Old Photo Restoration uniforms
+uniform float u_aiDenoise;
+uniform float u_aiHdDetail;
+uniform float u_aiDehaze;
+uniform float u_aiDeyellow;
+uniform float u_aiHdrLift;
+uniform float u_aiColorize;
+uniform float u_aiFaceHd;
+
 // Decode 16-bit displacement packed into RGBA8 [-0.25 .. +0.25]
 vec2 decodeWarpTexel(ivec2 coord) {
   ivec2 clamped = clamp(coord, ivec2(0), ivec2(u_warpGridSize) - ivec2(1));
@@ -236,13 +245,24 @@ void main() {
   float featureExclude = clamp(maskVal.g * 0.95 + maskVal.b * 0.9, 0.0, 1.0);
   float skinMask = clamp(max(skinProb * 0.85, maskVal.r) * (1.0 - featureExclude), 0.0, 1.0);
 
-  // Neighbor sampling for Bilateral Smoothing, Clarity, Sharpening, and Eye Brightening
-  bool needSpatial = (u_smooth > 0.005 || abs(u_clarity) > 0.005 || u_sharpen > 0.005 || u_brightenEyes > 0.005 || u_contour > 0.005);
+  // Neighbor sampling for Bilateral Smoothing, Clarity, Sharpening, AI Denoise, Dehaze & HD Detail
+  bool needSpatial = (
+    u_smooth > 0.005 ||
+    abs(u_clarity) > 0.005 ||
+    u_sharpen > 0.005 ||
+    u_brightenEyes > 0.005 ||
+    u_contour > 0.005 ||
+    u_aiDenoise > 0.005 ||
+    u_aiHdDetail > 0.005 ||
+    u_aiDehaze > 0.005 ||
+    u_aiFaceHd > 0.005
+  );
   vec3 bilateralBlur = col;
   vec3 localMean = col;
+  float patchDarkChannel = min(col.r, min(col.g, col.b));
 
   if (needSpatial) {
-    float radiusScale = mix(1.4, 4.2, u_smooth);
+    float radiusScale = mix(1.4, 4.2, max(u_smooth, u_aiDenoise * 0.75));
     vec2 step1 = u_texelSize * radiusScale;
     vec2 step2 = u_texelSize * (radiusScale * 2.1);
 
@@ -257,17 +277,19 @@ void main() {
       vec2( 0.707, -0.707), vec2(-0.707, -0.707)
     );
 
-    float sigmaColor = mix(0.04, 0.16, u_smooth);
+    float sigmaColor = mix(0.045, 0.16, max(u_smooth, u_aiDenoise * 0.85));
     float invTwoSigmaSq = 1.0 / (2.0 * sigmaColor * sigmaColor);
 
     for (int i = 0; i < 8; i++) {
       vec3 s1 = texture(u_image, clamp(uv + offsets[i] * step1, 0.001, 0.999)).rgb;
+      patchDarkChannel = min(patchDarkChannel, min(s1.r, min(s1.g, s1.b)));
       vec3 d1 = s1 - col;
       float w1 = exp(-dot(d1, d1) * invTwoSigmaSq);
       sumBilateral += s1 * w1;
       wSum += w1;
 
       vec3 s2 = texture(u_image, clamp(uv + offsets[i] * step2, 0.001, 0.999)).rgb;
+      patchDarkChannel = min(patchDarkChannel, min(s2.r, min(s2.g, s2.b)));
       vec3 d2 = s2 - col;
       float w2 = exp(-dot(d2, d2) * invTwoSigmaSq) * 0.65;
       sumBilateral += s2 * w2;
@@ -278,6 +300,73 @@ void main() {
 
     bilateralBlur = sumBilateral / wSum;
     localMean = sumMean / 9.0;
+  }
+
+  // 0.1 AI Edge-Preserving Denoise & JPEG Artifact Removal (智能降噪去伪影)
+  if (u_aiDenoise > 0.001) {
+    col = mix(col, bilateralBlur, u_aiDenoise * 0.72);
+  }
+
+  // 0.2 AI Dark-Channel Prior Optical Dehaze (暗通道去雾通透)
+  if (u_aiDehaze > 0.001) {
+    vec3 airlight = vec3(0.92, 0.93, 0.95);
+    float transmission = clamp(1.0 - u_aiDehaze * 0.78 * patchDarkChannel, 0.24, 1.0);
+    col = clamp((col - airlight * (1.0 - transmission)) / transmission, 0.0, 1.0);
+  }
+
+  // 0.3 Old Photo De-Yellowing & Faded Contrast Auto-Restoration (去泛黄褪色修复)
+  if (u_aiDeyellow > 0.001) {
+    // Neutralize sepia/yellow paper cast and restore crisp black point
+    vec3 neutral = col;
+    neutral.b = min(1.0, neutral.b * (1.0 + 0.24 * u_aiDeyellow) + 0.02 * u_aiDeyellow);
+    neutral.r = max(0.0, neutral.r * (1.0 - 0.07 * u_aiDeyellow));
+    neutral = clamp((neutral - 0.045 * u_aiDeyellow) / (1.0 - 0.075 * u_aiDeyellow), 0.0, 1.0);
+    col = mix(col, neutral, u_aiDeyellow);
+  }
+
+  // 0.4 AI Night / Backlight HDR Shadow Recovery (暗部动态提亮)
+  if (u_aiHdrLift > 0.001) {
+    float curY = luminance(col);
+    float liftCurve = pow(clamp(1.0 - curY, 0.0, 1.0), 1.65);
+    vec3 hdrCol = col + col * liftCurve * u_aiHdrLift * 1.15 + vec3(0.04) * liftCurve * u_aiHdrLift;
+    col = clamp(hdrCol, 0.0, 1.0);
+  }
+
+  // 0.5 AI Semantic B&W Old Photo Colorization (黑白老照片智能上色)
+  if (u_aiColorize > 0.001) {
+    float gray = luminance(col);
+    // Ambient natural nostalgic palette: cool azure upper sky -> warm earth/skin midtones
+    vec3 skyTint = vec3(gray * 0.88, gray * 0.96, min(1.0, gray * 1.14 + 0.03));
+    vec3 warmAmbient = vec3(min(1.0, gray * 1.09 + 0.025), gray * 0.99, gray * 0.86);
+    float skyZone = (1.0 - smoothstep(0.0, 0.48, v_uv.y)) * smoothstep(0.42, 0.85, gray) * (1.0 - maskVal.r);
+    vec3 colorized = mix(warmAmbient, skyTint, skyZone * 0.72);
+
+    // Semantic Portrait Skin & Lip natural coloration using 478-pt face mask
+    vec3 warmSkin = vec3(
+      min(1.0, gray * 1.14 + 0.045),
+      min(1.0, gray * 0.98 + 0.015),
+      gray * 0.86
+    );
+    colorized = mix(colorized, warmSkin, clamp(maskVal.r * 0.92, 0.0, 1.0));
+
+    vec3 rosyLips = vec3(
+      min(1.0, gray * 1.24 + 0.06),
+      gray * 0.82,
+      gray * 0.86
+    );
+    colorized = mix(colorized, rosyLips, clamp(maskVal.b * 0.75, 0.0, 1.0));
+
+    col = mix(col, clamp(colorized, 0.0, 1.0), u_aiColorize);
+  }
+
+  // 0.6 AI Halo-Free HD Micro-Detail & Face-Guided Facial Feature Restoration
+  if (u_aiHdDetail > 0.001 || u_aiFaceHd > 0.001) {
+    vec3 hiFreq = srcSample.rgb - localMean;
+    // Soft halo clamp prevents ugly white overshoot fringes around dark hair
+    vec3 clampedHi = clamp(hiFreq, vec3(-0.14), vec3(0.14));
+    float faceFeatureZone = clamp(maskVal.g * 1.25 + maskVal.b * 0.9 + maskVal.r * 0.35, 0.0, 1.25);
+    float boostGain = u_aiHdDetail * 1.55 + u_aiFaceHd * 1.85 * max(0.32, faceFeatureZone);
+    col = clamp(col + clampedHi * boostGain, 0.0, 1.0);
   }
 
   // 1. Beauty: Edge-preserving skin smoothing (智能磨皮)
@@ -831,6 +920,15 @@ export class WebGLPhotoEngine {
     gl.uniform1f(gl.getUniformLocation(this.program, 'u_whitenTeeth'), b.whitenTeeth / 100);
     gl.uniform1f(gl.getUniformLocation(this.program, 'u_darkCircles'), b.darkCircles / 100);
     gl.uniform1f(gl.getUniformLocation(this.program, 'u_contour'), b.contour / 100);
+
+    const ai = state.aiEnhance;
+    gl.uniform1f(gl.getUniformLocation(this.program, 'u_aiDenoise'), ai.denoise / 100);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'u_aiHdDetail'), ai.hdDetail / 100);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'u_aiDehaze'), ai.dehaze / 100);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'u_aiDeyellow'), ai.deyellow / 100);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'u_aiHdrLift'), ai.hdrLift / 100);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'u_aiColorize'), ai.colorize / 100);
+    gl.uniform1f(gl.getUniformLocation(this.program, 'u_aiFaceHd'), ai.faceHd / 100);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     return this.canvas;

@@ -5,6 +5,7 @@ import {
   StickerOverlayItem,
   TextOverlayItem
 } from '../types/editor';
+import { renderAICutoutLayer } from './aiCutoutEngine';
 
 const imageCache = new Map<string, HTMLImageElement>();
 
@@ -52,6 +53,7 @@ export function renderCompositeOutput(
     compareOriginal?: boolean;
     selectedOverlayId?: string | null;
     isCropMode?: boolean;
+    isExport?: boolean;
     onAsyncAssetLoaded?: () => void;
   } = {}
 ): {
@@ -125,17 +127,30 @@ export function renderCompositeOutput(
     }
   }
 
-  // Build photo + strokes + overlays onto an inner photo buffer of (baseW x baseH)
+  // Build photo + cutout + strokes + overlays onto an inner photo buffer of (baseW x baseH)
   const photoLayer = document.createElement('canvas');
   photoLayer.width = baseW;
   photoLayer.height = baseH;
   const pCtx = photoLayer.getContext('2d')!;
-  pCtx.drawImage(webglCanvas, 0, 0, baseW, baseH);
+
+  let activeBasePhoto: HTMLCanvasElement = webglCanvas;
+  if (
+    !options.compareOriginal &&
+    !options.isCropMode &&
+    state.cutout.enabled &&
+    state.cutout.alphaMask
+  ) {
+    activeBasePhoto = renderAICutoutLayer(webglCanvas, state.cutout, {
+      showCheckerboardForTransparent: !options.isExport,
+      onAsyncAssetLoaded: options.onAsyncAssetLoaded
+    });
+  }
+  pCtx.drawImage(activeBasePhoto, 0, 0, baseW, baseH);
 
   if (!options.compareOriginal && !options.isCropMode) {
     // 2. Render Brush, Mosaic & Blur Strokes on a dedicated offscreen stroke layer
     if (state.brushStrokes.length > 0) {
-      renderBrushLayer(pCtx, webglCanvas, state.brushStrokes, baseW, baseH);
+      renderBrushLayer(pCtx, activeBasePhoto, state.brushStrokes, baseW, baseH);
     }
 
     // 3. Render Stickers & Rich Text Overlays

@@ -5,11 +5,13 @@ import {
   Crop,
   Download,
   Droplet,
+  Eraser,
   Eye,
   Frame,
   Palette,
   Redo2,
   ScanFace,
+  Scissors,
   Sliders,
   Smile,
   Sparkles,
@@ -17,7 +19,8 @@ import {
   Type,
   Undo2,
   Wand2,
-  X
+  X,
+  Zap
 } from 'lucide-react';
 import {
   cloneEditorState,
@@ -25,6 +28,17 @@ import {
   createDefaultEditorState,
   LIQUIFY_GRID_SIZE
 } from '../constants/presets';
+import {
+  extractCutoutAsStickerPng,
+  paintCutoutMaskBrush,
+  runAutoSubjectCutout,
+  runMagicTouchCutout
+} from '../engine/aiCutoutEngine';
+import { execute2xSuperResolution } from '../engine/aiEnhanceEngine';
+import {
+  EraseStrokePath,
+  executeAIObjectErase
+} from '../engine/aiInpaintEngine';
 import { renderCompositeOutput } from '../engine/compositeEngine';
 import {
   applyFreezeMaskBrushStep,
@@ -55,7 +69,8 @@ import {
   MainTabId,
   ManualFaceRig,
   SculptHandleId,
-  SculptSubMode
+  SculptSubMode,
+  StickerOverlayItem
 } from '../types/editor';
 import { saveOrShareCanvasImage, triggerLightHaptic } from '../utils/nativeBridge';
 import { BottomToolPanels } from './BottomToolPanels';
@@ -80,6 +95,9 @@ const MAIN_TABS: Array<{
   { id: 'reshape', label: '五官', icon: <Smile size={18} /> },
   { id: 'liquify', label: '液化', icon: <Droplet size={18} /> },
   { id: 'heal', label: '祛痘', icon: <Sparkles size={18} /> },
+  { id: 'aiCutout', label: 'AI抠图', icon: <Scissors size={18} /> },
+  { id: 'aiErase', label: '消除笔', icon: <Eraser size={18} /> },
+  { id: 'aiEnhance', label: '画质修复', icon: <Zap size={18} /> },
   { id: 'brush', label: '涂抹', icon: <Brush size={18} /> },
   { id: 'text', label: '文字', icon: <Type size={18} /> },
   { id: 'sticker', label: '贴纸', icon: <Sticker size={18} /> },
@@ -120,6 +138,28 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     useState<SculptHandleId | null>(null);
   const [freezeBrushRadius, setFreezeBrushRadius] = useState<number>(0.065);
 
+  // Phase 3 AI Local UI States
+  const [aiBusyText, setAiBusyText] = useState<string>('');
+  const [cutoutInteractMode, setCutoutInteractMode] = useState<
+    'magicAdd' | 'magicSub' | 'keepBrush' | 'eraseBrush'
+  >('magicAdd');
+  const [cutoutBrushSize, setCutoutBrushSize] = useState<number>(0.035);
+
+  const [eraseMode, setEraseMode] = useState<'brush' | 'lasso'>('brush');
+  const [eraseBrushSize, setEraseBrushSize] = useState<number>(0.034);
+  const [autoApplyErase, setAutoApplyErase] = useState<boolean>(true);
+  const [pendingEraseStrokes, setPendingEraseStrokes] = useState<
+    EraseStrokePath[]
+  >([]);
+
+  const [currentBaseResolution, setCurrentBaseResolution] = useState<{
+    w: number;
+    h: number;
+  }>({ w: 0, h: 0 });
+  const [splitCompareEnabled, setSplitCompareEnabled] =
+    useState<boolean>(false);
+  const [splitComparePos, setSplitComparePos] = useState<number>(0.5);
+
   // Tool local settings
   const [liquifyMode, setLiquifyMode] = useState<LiquifyMode>('push');
   const [liquifyRadius, setLiquifyRadius] = useState<number>(0.085);
@@ -153,6 +193,8 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<WebGLPhotoEngine | null>(null);
   const sourceImgRef = useRef<HTMLImageElement | null>(null);
+  const activeBaseImgRef = useRef<HTMLImageElement | null>(null);
+  const loadedEditedUrlRef = useRef<string | null>(null);
   const healedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const photoRectRef = useRef<{ x: number; y: number; w: number; h: number }>({
     x: 0,
@@ -202,6 +244,17 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
         type: 'freeze-brush';
         isFreeze: boolean;
         preFreeze: Uint8Array;
+      }
+    | {
+        type: 'cutout-brush';
+        isKeep: boolean;
+        preMask: Uint8Array;
+      }
+    | {
+        type: 'ai-erase-draw';
+      }
+    | {
+        type: 'split-divider';
       }
     | {
         type: 'brush';
@@ -320,6 +373,13 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     img.onload = async () => {
       if (cancelled) return;
       sourceImgRef.current = img;
+      activeBaseImgRef.current = img;
+      loadedEditedUrlRef.current = null;
+      setCurrentBaseResolution({
+        w: img.naturalWidth || img.width,
+        h: img.naturalHeight || img.height
+      });
+      setPendingEraseStrokes([]);
 
       const fresh = createDefaultEditorState();
       setState(fresh);
@@ -375,17 +435,50 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     };
   }, [sourceDataUrl, showToast]);
 
-  // Re-apply blemish healing pre-pass only when healingSpots change
+  // Sync editedBaseDataUrl (from AI Magic Eraser / 2x Super-Resolution) & Healing Spots
   useEffect(() => {
-    const img = sourceImgRef.current;
+    const origImg = sourceImgRef.current;
     const engine = engineRef.current;
     const healedCanvas = healedCanvasRef.current;
-    if (!img || !engine || !healedCanvas) return;
+    if (!origImg || !engine || !healedCanvas) return;
 
-    applyHealingSpotsToCanvas(img, state.healingSpots, healedCanvas);
-    engine.uploadSourceImage(healedCanvas);
-    setRenderTick((t) => t + 1);
-  }, [state.healingSpots]);
+    const applyBaseToEngine = (baseImg: HTMLImageElement) => {
+      activeBaseImgRef.current = baseImg;
+      setCurrentBaseResolution({
+        w: baseImg.naturalWidth || baseImg.width,
+        h: baseImg.naturalHeight || baseImg.height
+      });
+      applyHealingSpotsToCanvas(baseImg, state.healingSpots, healedCanvas);
+      engine.uploadSourceImage(healedCanvas);
+      setRenderTick((t) => t + 1);
+    };
+
+    if (!state.editedBaseDataUrl) {
+      loadedEditedUrlRef.current = null;
+      applyBaseToEngine(origImg);
+      return;
+    }
+
+    if (
+      loadedEditedUrlRef.current === state.editedBaseDataUrl &&
+      activeBaseImgRef.current
+    ) {
+      applyBaseToEngine(activeBaseImgRef.current);
+      return;
+    }
+
+    let cancelled = false;
+    const editedImg = new Image();
+    editedImg.onload = () => {
+      if (cancelled) return;
+      loadedEditedUrlRef.current = state.editedBaseDataUrl;
+      applyBaseToEngine(editedImg);
+    };
+    editedImg.src = state.editedBaseDataUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [state.editedBaseDataUrl, state.healingSpots]);
 
   // Ensure manualFaceRig exists whenever user enters 'sculpt' tab
   useEffect(() => {
@@ -644,6 +737,131 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
       }
     }
 
+    // Optional: draw pending AI Magic Eraser mask strokes & lasso loops
+    if (
+      activeTab === 'aiErase' &&
+      !compareOriginal &&
+      pendingEraseStrokes.length > 0
+    ) {
+      const ctx = displayCanvas.getContext('2d')!;
+      const outAspect = photoRect.w / Math.max(1, photoRect.h);
+      const minSide = Math.min(photoRect.w, photoRect.h);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(photoRect.x, photoRect.y, photoRect.w, photoRect.h);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(255, 68, 108, 0.58)';
+      ctx.fillStyle = 'rgba(255, 68, 108, 0.36)';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      for (const s of pendingEraseStrokes) {
+        if (!s.points.length) continue;
+        ctx.lineWidth = Math.max(4, s.sizeNorm * minSide);
+        ctx.beginPath();
+        s.points.forEach((pt, idx) => {
+          const out = sourceUVToOutputUV(pt.x, pt.y, state.transform, outAspect);
+          const sx = photoRect.x + out.x * photoRect.w;
+          const sy = photoRect.y + out.y * photoRect.h;
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        if (s.isLasso && s.points.length >= 3) {
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Optional: Interactive Split-Screen Before/After Comparison Slider
+    if (splitCompareEnabled && !compareOriginal && activeTab !== 'crop') {
+      const origGl = engine.render(state, {
+        compareOriginal: true,
+        maxLongSide: 1500,
+        ignoreCrop: false
+      });
+      const ctx = displayCanvas.getContext('2d')!;
+      const splitX = photoRect.x + splitComparePos * photoRect.w;
+      const minSide = Math.min(photoRect.w, photoRect.h);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        photoRect.x,
+        photoRect.y,
+        splitComparePos * photoRect.w,
+        photoRect.h
+      );
+      ctx.clip();
+      ctx.drawImage(
+        origGl,
+        photoRect.x,
+        photoRect.y,
+        photoRect.w,
+        photoRect.h
+      );
+      ctx.restore();
+
+      // Divider line & circular thumb
+      ctx.save();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, minSide * 0.0038);
+      ctx.shadowColor = 'rgba(0,0,0,0.55)';
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.moveTo(splitX, photoRect.y);
+      ctx.lineTo(splitX, photoRect.y + photoRect.h);
+      ctx.stroke();
+
+      const handleY = photoRect.y + photoRect.h * 0.5;
+      const handleR = Math.max(15, minSide * 0.028);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.beginPath();
+      ctx.arc(splitX, handleY, handleR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      const fSize = Math.max(11, Math.round(minSide * 0.022));
+      ctx.font = `700 ${fSize}px -apple-system, "PingFang SC", sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('◀▶', splitX, handleY);
+
+      // Left / Right labels
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      const badgePad = Math.max(10, minSide * 0.02);
+      ctx.fillRect(
+        photoRect.x + badgePad,
+        photoRect.y + badgePad,
+        fSize * 3.1,
+        fSize * 1.7
+      );
+      ctx.fillRect(
+        photoRect.x + photoRect.w - badgePad - fSize * 3.8,
+        photoRect.y + badgePad,
+        fSize * 3.8,
+        fSize * 1.7
+      );
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(
+        '原图',
+        photoRect.x + badgePad + fSize * 1.55,
+        photoRect.y + badgePad + fSize * 0.88
+      );
+      ctx.fillStyle = '#ff7eb3';
+      ctx.fillText(
+        '效果后',
+        photoRect.x + photoRect.w - badgePad - fSize * 1.9,
+        photoRect.y + badgePad + fSize * 0.88
+      );
+      ctx.restore();
+    }
+
     // Optional: draw 478 Face Landmarks visualization in reshape tab
     if (showLandmarks && activeTab === 'reshape' && !compareOriginal && faces.length > 0) {
       const ctx = displayCanvas.getContext('2d')!;
@@ -693,6 +911,9 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     sculptSubMode,
     showSculptOverlay,
     selectedSculptHandle,
+    pendingEraseStrokes,
+    splitCompareEnabled,
+    splitComparePos,
     faces,
     renderTick,
     viewZoom,
@@ -753,6 +974,112 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     }));
   };
 
+  // Phase 3 AI Action Helpers
+  const getCurrentUnframedSnapshot = (): HTMLCanvasElement | null => {
+    const engine = engineRef.current;
+    if (!engine) return null;
+    return engine.render(stateRef.current, {
+      compareOriginal: false,
+      maxLongSide: 1024,
+      ignoreCrop: false
+    });
+  };
+
+  const handleRunAutoCutout = async () => {
+    const snap = getCurrentUnframedSnapshot();
+    if (!snap) return;
+    setAiBusyText('AI抠图中...');
+    await new Promise((r) => setTimeout(r, 20));
+    const seg = await runAutoSubjectCutout(snap);
+    setAiBusyText('');
+    setRenderTick((t) => t + 1);
+    if (!seg) {
+      showToast('未检出明显主体，可点选画面中的物体抠图');
+      return;
+    }
+    commitStateChange((p) => ({
+      ...p,
+      cutout: {
+        ...p.cutout,
+        enabled: true,
+        maskWidth: seg.maskWidth,
+        maskHeight: seg.maskHeight,
+        alphaMask: seg.alphaMask
+      }
+    }));
+    triggerLightHaptic();
+    showToast('AI 智能抠图已完成');
+  };
+
+  const handleConvertCutoutToSticker = () => {
+    if (!state.cutout.alphaMask) return;
+    const snap = getCurrentUnframedSnapshot();
+    if (!snap) return;
+    const pngUrl = extractCutoutAsStickerPng(snap, state.cutout);
+    setRenderTick((t) => t + 1);
+    if (!pngUrl) {
+      showToast('抠图区域为空');
+      return;
+    }
+    const id = `stk_cutout_${Date.now()}`;
+    const newSticker: StickerOverlayItem = {
+      id,
+      type: 'sticker',
+      content: pngUrl,
+      isImage: true,
+      label: 'AI抠图分身',
+      x: 0.56,
+      y: 0.54,
+      scale: 1.15,
+      rotation: 0,
+      flipX: false,
+      opacity: 1
+    };
+    commitStateChange((p) => ({
+      ...p,
+      overlays: [...p.overlays, newSticker]
+    }));
+    setSelectedOverlayId(id);
+    setActiveTab('sticker');
+    triggerLightHaptic();
+    showToast('已提取为独立分身贴纸，可自由拖拽缩放');
+  };
+
+  const runInpaintWithStrokes = async (strokes: EraseStrokePath[]) => {
+    const baseImg = activeBaseImgRef.current || sourceImgRef.current;
+    if (!baseImg || !strokes.length) return;
+    setAiBusyText('AI纹理合成消除中...');
+    await new Promise((r) => setTimeout(r, 20));
+    const resultUrl = await executeAIObjectErase(baseImg, strokes);
+    setAiBusyText('');
+    setPendingEraseStrokes([]);
+    if (resultUrl) {
+      commitStateChange((p) => ({
+        ...p,
+        editedBaseDataUrl: resultUrl
+      }));
+      triggerLightHaptic();
+      showToast('智能消除完成（支持随时撤销）');
+    }
+  };
+
+  const handleRun2xSuperRes = async () => {
+    const baseImg = activeBaseImgRef.current || sourceImgRef.current;
+    if (!baseImg) return;
+    setAiBusyText('2×超分重建中...');
+    await new Promise((r) => setTimeout(r, 25));
+    const res = await execute2xSuperResolution(baseImg);
+    setAiBusyText('');
+    if (res) {
+      commitStateChange((p) => ({
+        ...p,
+        editedBaseDataUrl: res.dataUrl
+      }));
+      triggerLightHaptic();
+      showToast(`已超分重建至 ${res.width} × ${res.height}`);
+    }
+  };
+
   // Convert screen clientX/clientY to normalized photo coordinates (0..1 inside photoRect)
   const clientToPhotoNorm = (
     clientX: number,
@@ -798,6 +1125,14 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
       } else if (interactionRef.current?.type === 'freeze-brush') {
         const revertFreeze = interactionRef.current.preFreeze;
         setState((p) => ({ ...p, freezeMask: new Uint8Array(revertFreeze) }));
+      } else if (interactionRef.current?.type === 'cutout-brush') {
+        const revertMask = interactionRef.current.preMask;
+        setState((p) => ({
+          ...p,
+          cutout: { ...p.cutout, alphaMask: new Uint8Array(revertMask) }
+        }));
+      } else if (interactionRef.current?.type === 'ai-erase-draw') {
+        setPendingEraseStrokes((prev) => prev.slice(0, -1));
       } else if (interactionRef.current?.type === 'brush') {
         const revertStrokes = interactionRef.current.preStrokes;
         setState((p) => ({ ...p, brushStrokes: revertStrokes }));
@@ -827,6 +1162,137 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
 
     const img = sourceImgRef.current;
     if (!img) return;
+
+    // Split-Screen Compare Divider Hit-Test
+    if (
+      splitCompareEnabled &&
+      Math.abs(norm.x - splitComparePos) * norm.rectWidth < 28
+    ) {
+      interactionRef.current = { type: 'split-divider' };
+      return;
+    }
+
+    // PHASE 3A: AI SMART CUTOUT INTERACTION
+    if (activeTab === 'aiCutout') {
+      if (norm.x < 0 || norm.x > 1 || norm.y < 0 || norm.y > 1) return;
+      if (
+        cutoutInteractMode === 'magicAdd' ||
+        cutoutInteractMode === 'magicSub'
+      ) {
+        if (aiBusyText) return;
+        const snap = getCurrentUnframedSnapshot();
+        if (!snap) return;
+        setAiBusyText('AI点选识别中...');
+        const existing =
+          state.cutout.enabled && state.cutout.alphaMask
+            ? {
+                maskWidth: state.cutout.maskWidth,
+                maskHeight: state.cutout.maskHeight,
+                alphaMask: state.cutout.alphaMask
+              }
+            : null;
+        runMagicTouchCutout(
+          snap,
+          norm.x,
+          norm.y,
+          existing,
+          existing
+            ? cutoutInteractMode === 'magicAdd'
+              ? 'add'
+              : 'subtract'
+            : 'replace'
+        ).then((seg) => {
+          setAiBusyText('');
+          setRenderTick((t) => t + 1);
+          if (seg) {
+            commitStateChange((p) => ({
+              ...p,
+              cutout: {
+                ...p.cutout,
+                enabled: true,
+                maskWidth: seg.maskWidth,
+                maskHeight: seg.maskHeight,
+                alphaMask: seg.alphaMask
+              }
+            }));
+            triggerLightHaptic();
+            showToast(
+              cutoutInteractMode === 'magicAdd'
+                ? '已智能选中点击主体'
+                : '已排除点击区域'
+            );
+          }
+        });
+        return;
+      }
+
+      // Manual Keep / Erase brush on cutout mask
+      const isKeep = cutoutInteractMode === 'keepBrush';
+      let baseMask = state.cutout.alphaMask;
+      let mw = state.cutout.maskWidth;
+      let mh = state.cutout.maskHeight;
+      if (!baseMask || mw <= 0 || mh <= 0) {
+        mw = 384;
+        mh = Math.max(64, Math.round((384 * photoRectRef.current.h) / Math.max(1, photoRectRef.current.w)));
+        baseMask = new Uint8Array(mw * mh);
+      }
+      const preMask = new Uint8Array(baseMask);
+      const nextMask = new Uint8Array(baseMask);
+      paintCutoutMaskBrush(
+        nextMask,
+        mw,
+        mh,
+        isKeep,
+        norm.x,
+        norm.y,
+        cutoutBrushSize
+      );
+      setState((p) => ({
+        ...p,
+        cutout: {
+          ...p.cutout,
+          enabled: true,
+          maskWidth: mw,
+          maskHeight: mh,
+          alphaMask: nextMask
+        }
+      }));
+      interactionRef.current = {
+        type: 'cutout-brush',
+        isKeep,
+        preMask
+      };
+      setCursorRing({
+        x: e.clientX,
+        y: e.clientY,
+        diameter: cutoutBrushSize * 2 * norm.rectWidth
+      });
+      return;
+    }
+
+    // PHASE 3B: AI MAGIC ERASER INTERACTION
+    if (activeTab === 'aiErase') {
+      if (norm.x < 0 || norm.x > 1 || norm.y < 0 || norm.y > 1 || aiBusyText) {
+        return;
+      }
+      const outAspect = photoRectRef.current.w / Math.max(1, photoRectRef.current.h);
+      const srcUV = outputUVToSourceUV(norm.x, norm.y, state.transform, outAspect);
+      const newStroke: EraseStrokePath = {
+        sizeNorm: eraseMode === 'lasso' ? 0.008 : eraseBrushSize,
+        isLasso: eraseMode === 'lasso',
+        points: [{ x: srcUV.x, y: srcUV.y }]
+      };
+      setPendingEraseStrokes((prev) => [...prev, newStroke]);
+      interactionRef.current = { type: 'ai-erase-draw' };
+      if (eraseMode === 'brush') {
+        setCursorRing({
+          x: e.clientX,
+          y: e.clientY,
+          diameter: eraseBrushSize * norm.rectWidth
+        });
+      }
+      return;
+    }
 
     // 0. MANUAL FACE SCULPTING TAB (手动捏脸)
     if (activeTab === 'sculpt') {
@@ -1163,6 +1629,65 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     const norm = clientToPhotoNorm(e.clientX, e.clientY);
     if (!norm) return;
 
+    if (act.type === 'split-divider') {
+      setSplitComparePos(Math.max(0.03, Math.min(0.97, norm.x)));
+      return;
+    }
+
+    if (act.type === 'cutout-brush') {
+      const curCutout = stateRef.current.cutout;
+      if (!curCutout.alphaMask) return;
+      const nextMask = new Uint8Array(curCutout.alphaMask);
+      paintCutoutMaskBrush(
+        nextMask,
+        curCutout.maskWidth,
+        curCutout.maskHeight,
+        act.isKeep,
+        Math.max(0, Math.min(1, norm.x)),
+        Math.max(0, Math.min(1, norm.y)),
+        cutoutBrushSize
+      );
+      setState((p) => ({
+        ...p,
+        cutout: { ...p.cutout, enabled: true, alphaMask: nextMask }
+      }));
+      setCursorRing({
+        x: e.clientX,
+        y: e.clientY,
+        diameter: cutoutBrushSize * 2 * norm.rectWidth
+      });
+      return;
+    }
+
+    if (act.type === 'ai-erase-draw') {
+      const outAspect = photoRectRef.current.w / Math.max(1, photoRectRef.current.h);
+      const srcUV = outputUVToSourceUV(
+        Math.max(0, Math.min(1, norm.x)),
+        Math.max(0, Math.min(1, norm.y)),
+        state.transform,
+        outAspect
+      );
+      setPendingEraseStrokes((prev) => {
+        if (!prev.length) return prev;
+        const last = prev[prev.length - 1];
+        return [
+          ...prev.slice(0, -1),
+          {
+            ...last,
+            points: [...last.points, { x: srcUV.x, y: srcUV.y }]
+          }
+        ];
+      });
+      if (eraseMode === 'brush') {
+        setCursorRing({
+          x: e.clientX,
+          y: e.clientY,
+          diameter: eraseBrushSize * norm.rectWidth
+        });
+      }
+      return;
+    }
+
     if (act.type === 'sculpt-handle') {
       const img = sourceImgRef.current;
       if (!img) return;
@@ -1354,11 +1879,24 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     if (!act) return;
     interactionRef.current = null;
 
+    if (act.type === 'ai-erase-draw') {
+      if (autoApplyErase) {
+        setPendingEraseStrokes((latest) => {
+          if (latest.length > 0) {
+            setTimeout(() => runInpaintWithStrokes(latest), 10);
+          }
+          return latest;
+        });
+      }
+      return;
+    }
+
     if (
       (act.type === 'liquify' && act.moved) ||
       (act.type === 'sculpt-handle' && act.moved) ||
       (act.type === 'sculpt-rig-translate' && act.moved) ||
       act.type === 'freeze-brush' ||
+      act.type === 'cutout-brush' ||
       act.type === 'brush' ||
       act.type === 'overlay-move' ||
       act.type === 'overlay-transform'
@@ -1458,6 +1996,12 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     showToast('正在渲染高清无损成片...');
     await new Promise((r) => setTimeout(r, 30));
 
+    const isTransparentPng =
+      state.cutout.enabled &&
+      Boolean(state.cutout.alphaMask) &&
+      state.cutout.bgMode === 'transparent' &&
+      state.frameWatermark.frameId === 'none';
+
     const glCanvas = engine.render(state, {
       compareOriginal: false,
       maxLongSide: 3200,
@@ -1467,10 +2011,15 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
     renderCompositeOutput(glCanvas, state, exportCanvas, {
       compareOriginal: false,
       selectedOverlayId: null,
-      isCropMode: false
+      isCropMode: false,
+      isExport: true
     });
 
-    const res = await saveOrShareCanvasImage(exportCanvas, '亚乐修图');
+    const res = await saveOrShareCanvasImage(
+      exportCanvas,
+      isTransparentPng ? '亚乐透明抠图' : '亚乐修图',
+      isTransparentPng ? 'png' : 'jpeg'
+    );
     // Restore preview resolution on engine
     setRenderTick((t) => t + 1);
 
@@ -1717,6 +2266,26 @@ export const PhotoEditor: React.FC<PhotoEditorProps> = ({
           setLiquifyStrength={setLiquifyStrength}
           healRadius={healRadius}
           setHealRadius={setHealRadius}
+          cutoutInteractMode={cutoutInteractMode}
+          setCutoutInteractMode={setCutoutInteractMode}
+          cutoutBrushSize={cutoutBrushSize}
+          setCutoutBrushSize={setCutoutBrushSize}
+          aiBusyText={aiBusyText}
+          onRunAutoCutout={handleRunAutoCutout}
+          onConvertCutoutToSticker={handleConvertCutoutToSticker}
+          eraseMode={eraseMode}
+          setEraseMode={setEraseMode}
+          eraseBrushSize={eraseBrushSize}
+          setEraseBrushSize={setEraseBrushSize}
+          autoApplyErase={autoApplyErase}
+          setAutoApplyErase={setAutoApplyErase}
+          pendingEraseCount={pendingEraseStrokes.length}
+          onExecutePendingErase={() => runInpaintWithStrokes(pendingEraseStrokes)}
+          onClearPendingErase={() => setPendingEraseStrokes([])}
+          currentBaseResolution={currentBaseResolution}
+          onRun2xSuperRes={handleRun2xSuperRes}
+          splitCompareEnabled={splitCompareEnabled}
+          setSplitCompareEnabled={setSplitCompareEnabled}
           brushKind={brushKind}
           setBrushKind={setBrushKind}
           brushColor={brushColor}

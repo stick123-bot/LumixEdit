@@ -8,6 +8,9 @@ export type MainTabId =
   | 'reshape'
   | 'liquify'
   | 'heal'
+  | 'aiCutout'
+  | 'aiErase'
+  | 'aiEnhance'
   | 'brush'
   | 'text'
   | 'sticker'
@@ -249,13 +252,57 @@ export interface FrameAndWatermarkParams {
   watermarkOpacity: number; // 10 .. 100
 }
 
+export type CutoutBgMode =
+  | 'transparent'
+  | 'solid'
+  | 'gradient'
+  | 'blur'
+  | 'bwBg'
+  | 'image';
+
+export type CutoutToolMode =
+  | 'autoPortrait'
+  | 'magicTap'
+  | 'keepBrush'
+  | 'eraseBrush';
+
+export interface AICutoutParams {
+  enabled: boolean;
+  maskWidth: number;
+  maskHeight: number;
+  /** 8-bit foreground confidence mask (0 = background, 255 = subject) */
+  alphaMask: Uint8Array | null;
+  bgMode: CutoutBgMode;
+  bgColor: string;
+  bgGradient: [string, string];
+  bgImageDataUrl: string | null;
+  bgBlur: number; // 0 .. 100
+  edgeFeather: number; // 0 .. 100
+  strokeWidth: number; // 0 .. 100 (OOTD sticker outline)
+  strokeColor: string;
+}
+
+export interface AIEnhanceParams {
+  denoise: number; // 0 .. 100 智能降噪去伪影
+  hdDetail: number; // 0 .. 100 超清细节锐化
+  dehaze: number; // 0 .. 100 暗通道去雾通透
+  deyellow: number; // 0 .. 100 老照片去泛黄校色
+  hdrLift: number; // 0 .. 100 暗部动态修复
+  colorize: number; // 0 .. 100 黑白老照片智能上色
+  faceHd: number; // 0 .. 100 面部眉眼超清精修
+}
+
 export interface EditorState {
+  /** Non-destructive base image replacement after AI Eraser or 2x Super-Resolution */
+  editedBaseDataUrl: string | null;
   color: ColorParams;
   filter: FilterState;
   transform: TransformParams;
   beauty: BeautySkinParams;
   reshape: FaceReshapeParams;
   healingSpots: HealingSpot[];
+  cutout: AICutoutParams;
+  aiEnhance: AIEnhanceParams;
   brushStrokes: BrushStroke[];
   overlays: OverlayItem[];
   frameWatermark: FrameAndWatermarkParams;

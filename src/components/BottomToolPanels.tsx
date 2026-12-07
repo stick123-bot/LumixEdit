@@ -21,6 +21,7 @@ import {
 import {
   AspectRatioPreset,
   BrushKind,
+  CutoutBgMode,
   EditorState,
   FrameStyleId,
   HSLChannelKey,
@@ -119,6 +120,29 @@ interface BottomToolPanelsProps {
   // Heal settings
   healRadius: number;
   setHealRadius: (r: number) => void;
+  // Phase 3 AI Cutout settings
+  cutoutInteractMode: 'magicAdd' | 'magicSub' | 'keepBrush' | 'eraseBrush';
+  setCutoutInteractMode: (m: 'magicAdd' | 'magicSub' | 'keepBrush' | 'eraseBrush') => void;
+  cutoutBrushSize: number;
+  setCutoutBrushSize: (s: number) => void;
+  aiBusyText: string;
+  onRunAutoCutout: () => void;
+  onConvertCutoutToSticker: () => void;
+  // Phase 3 AI Eraser settings
+  eraseMode: 'brush' | 'lasso';
+  setEraseMode: (m: 'brush' | 'lasso') => void;
+  eraseBrushSize: number;
+  setEraseBrushSize: (s: number) => void;
+  autoApplyErase: boolean;
+  setAutoApplyErase: (v: boolean) => void;
+  pendingEraseCount: number;
+  onExecutePendingErase: () => void;
+  onClearPendingErase: () => void;
+  // Phase 3 AI Enhance & Split Compare
+  currentBaseResolution: { w: number; h: number };
+  onRun2xSuperRes: () => void;
+  splitCompareEnabled: boolean;
+  setSplitCompareEnabled: (v: boolean) => void;
   // Brush settings
   brushKind: BrushKind;
   setBrushKind: (k: BrushKind) => void;
@@ -184,6 +208,26 @@ export const BottomToolPanels: React.FC<BottomToolPanelsProps> = ({
   setLiquifyStrength,
   healRadius,
   setHealRadius,
+  cutoutInteractMode,
+  setCutoutInteractMode,
+  cutoutBrushSize,
+  setCutoutBrushSize,
+  aiBusyText,
+  onRunAutoCutout,
+  onConvertCutoutToSticker,
+  eraseMode,
+  setEraseMode,
+  eraseBrushSize,
+  setEraseBrushSize,
+  autoApplyErase,
+  setAutoApplyErase,
+  pendingEraseCount,
+  onExecutePendingErase,
+  onClearPendingErase,
+  currentBaseResolution,
+  onRun2xSuperRes,
+  splitCompareEnabled,
+  setSplitCompareEnabled,
   brushKind,
   setBrushKind,
   brushColor,
@@ -199,6 +243,7 @@ export const BottomToolPanels: React.FC<BottomToolPanelsProps> = ({
   const [filterCat, setFilterCat] = useState<string>('全部');
   const [stickerPackIdx, setStickerPackIdx] = useState<number>(0);
   const customStickerInputRef = useRef<HTMLInputElement | null>(null);
+  const customCutoutBgInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedOverlay: OverlayItem | undefined = state.overlays.find(
     (o) => o.id === selectedOverlayId
@@ -1009,6 +1054,522 @@ export const BottomToolPanels: React.FC<BottomToolPanelsProps> = ({
             清空全部祛斑
           </button>
         </div>
+      </div>
+    );
+  }
+
+  // 8.1 PHASE 3: AI SMART CUTOUT & BACKGROUND STUDIO (AI 智能抠图)
+  if (activeTab === 'aiCutout') {
+    const co = state.cutout;
+    const hasMask = Boolean(co.alphaMask && co.enabled);
+
+    const idSolidSwatches = [
+      { label: '证件蓝', color: '#2b7de9' },
+      { label: '证件白', color: '#ffffff' },
+      { label: '证件红', color: '#d93025' },
+      { label: '高级灰', color: '#cbd5e1' },
+      { label: '樱花粉', color: '#fbcfe8' },
+      { label: '奶油黄', color: '#fef08a' },
+      { label: '暗夜黑', color: '#09090d' }
+    ];
+
+    const gradients: Array<{ label: string; pair: [string, string] }> = [
+      { label: '蜜桃晚霞', pair: ['#ff9a9e', '#fecfef'] },
+      { label: '赛博霓虹', pair: ['#6366f1', '#ec4899'] },
+      { label: '海盐薄荷', pair: ['#38bdf8', '#a7f3d0'] },
+      { label: '落日流金', pair: ['#f59e0b', '#ef4444'] },
+      { label: '迷雾薰衣草', pair: ['#c084fc', '#e0e7ff'] }
+    ];
+
+    const bgModes: Array<{ id: CutoutBgMode; label: string }> = [
+      { id: 'solid', label: '纯色/证件照' },
+      { id: 'transparent', label: '透明底PNG' },
+      { id: 'blur', label: '大光圈虚化' },
+      { id: 'bwBg', label: '背景黑白抽色' },
+      { id: 'gradient', label: '潮流渐变' },
+      { id: 'image', label: '相册自定义图' }
+    ];
+
+    const handleUploadCutoutBg = (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        commitStateChange((p) => ({
+          ...p,
+          cutout: {
+            ...p.cutout,
+            bgMode: 'image',
+            bgImageDataUrl: reader.result as string
+          }
+        }));
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    };
+
+    return (
+      <div className="panel-scroll">
+        <input
+          ref={customCutoutBgInputRef}
+          type="file"
+          accept="image/*"
+          style={{ display: 'none' }}
+          onChange={handleUploadCutoutBg}
+        />
+
+        <div className="chip-scroll-row" style={{ marginBottom: 8 }}>
+          <button
+            className="mini-chip active"
+            disabled={Boolean(aiBusyText)}
+            onClick={onRunAutoCutout}
+          >
+            <Sparkles size={13} />{' '}
+            {aiBusyText ? aiBusyText : '一键AI智能抠图'}
+          </button>
+          <button
+            className={`mini-chip ${cutoutInteractMode === 'magicAdd' ? 'active' : ''}`}
+            onClick={() => setCutoutInteractMode('magicAdd')}
+          >
+            点选物体抠图(+)
+          </button>
+          <button
+            className={`mini-chip ${cutoutInteractMode === 'magicSub' ? 'active' : ''}`}
+            onClick={() => setCutoutInteractMode('magicSub')}
+          >
+            点选排除(-)
+          </button>
+          <button
+            className={`mini-chip ${cutoutInteractMode === 'keepBrush' ? 'active' : ''}`}
+            onClick={() => setCutoutInteractMode('keepBrush')}
+          >
+            手动保留笔
+          </button>
+          <button
+            className={`mini-chip ${cutoutInteractMode === 'eraseBrush' ? 'active' : ''}`}
+            onClick={() => setCutoutInteractMode('eraseBrush')}
+          >
+            手动擦除笔
+          </button>
+        </div>
+
+        <div className="panel-hint" style={{ marginBottom: 8 }}>
+          {cutoutInteractMode === 'magicAdd'
+            ? '点选照片中任意人物、宠物、美食或物品，离线神经网络将自动识别并抠出该主体（可多次点选叠加）'
+            : cutoutInteractMode === 'magicSub'
+            ? '点击不需要的多余物体区域，AI 将自动将其从抠图主体中剔除'
+            : '用手指涂抹微调发丝或边缘抠图范围'}
+        </div>
+
+        {(cutoutInteractMode === 'keepBrush' ||
+          cutoutInteractMode === 'eraseBrush') && (
+          <StudioSlider
+            label="修补笔径"
+            value={Math.round(cutoutBrushSize * 1000)}
+            min={10}
+            max={120}
+            defaultValue={35}
+            onChange={(v) => setCutoutBrushSize(v / 1000)}
+            onCommit={() => {}}
+          />
+        )}
+
+        {hasMask && (
+          <>
+            <div className="chip-scroll-row" style={{ margin: '6px 0 8px' }}>
+              {bgModes.map((m) => (
+                <button
+                  key={m.id}
+                  className={`mini-chip ${co.bgMode === m.id ? 'active' : ''}`}
+                  onClick={() => {
+                    if (m.id === 'image' && !co.bgImageDataUrl) {
+                      customCutoutBgInputRef.current?.click();
+                    } else {
+                      commitStateChange((p) => ({
+                        ...p,
+                        cutout: { ...p.cutout, bgMode: m.id }
+                      }));
+                    }
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+              <button className="mini-chip" onClick={onConvertCutoutToSticker}>
+                <Plus size={13} /> 存为分身贴纸
+              </button>
+              <button
+                className="mini-chip danger"
+                onClick={() =>
+                  commitStateChange((p) => ({
+                    ...p,
+                    cutout: { ...p.cutout, enabled: false }
+                  }))
+                }
+              >
+                关闭抠图
+              </button>
+            </div>
+
+            {co.bgMode === 'solid' && (
+              <div className="chip-scroll-row" style={{ marginBottom: 8 }}>
+                {idSolidSwatches.map((s) => (
+                  <button
+                    key={s.label}
+                    className={`hsl-pill ${co.bgColor === s.color ? 'active' : ''}`}
+                    onClick={() =>
+                      commitStateChange((p) => ({
+                        ...p,
+                        cutout: { ...p.cutout, bgColor: s.color }
+                      }))
+                    }
+                  >
+                    <span
+                      className="hsl-dot"
+                      style={{
+                        background: s.color,
+                        border: '1px solid rgba(255,255,255,0.35)'
+                      }}
+                    />
+                    <span>{s.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {co.bgMode === 'gradient' && (
+              <div className="chip-scroll-row" style={{ marginBottom: 8 }}>
+                {gradients.map((g) => (
+                  <button
+                    key={g.label}
+                    className={`hsl-pill ${
+                      co.bgGradient[0] === g.pair[0] ? 'active' : ''
+                    }`}
+                    onClick={() =>
+                      commitStateChange((p) => ({
+                        ...p,
+                        cutout: { ...p.cutout, bgGradient: g.pair }
+                      }))
+                    }
+                  >
+                    <span
+                      className="hsl-dot"
+                      style={{
+                        background: `linear-gradient(135deg, ${g.pair[0]}, ${g.pair[1]})`
+                      }}
+                    />
+                    <span>{g.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {co.bgMode === 'image' && (
+              <div style={{ marginBottom: 8 }}>
+                <button
+                  className="mini-chip active"
+                  onClick={() => customCutoutBgInputRef.current?.click()}
+                >
+                  <Upload size={13} /> 更换相册背景图
+                </button>
+              </div>
+            )}
+
+            {(co.bgMode === 'blur' ||
+              co.bgMode === 'bwBg' ||
+              co.bgMode === 'image') && (
+              <StudioSlider
+                label="背景虚化"
+                value={co.bgBlur}
+                min={0}
+                max={100}
+                defaultValue={45}
+                onChange={(v) =>
+                  updateStateLive((p) => ({
+                    ...p,
+                    cutout: { ...p.cutout, bgBlur: v }
+                  }))
+                }
+                onCommit={() => commitStateChange()}
+              />
+            )}
+
+            <StudioSlider
+              label="边缘羽化"
+              value={co.edgeFeather}
+              min={0}
+              max={100}
+              defaultValue={28}
+              onChange={(v) =>
+                updateStateLive((p) => ({
+                  ...p,
+                  cutout: { ...p.cutout, edgeFeather: v }
+                }))
+              }
+              onCommit={() => commitStateChange()}
+            />
+            <StudioSlider
+              label="手账描边"
+              value={co.strokeWidth}
+              min={0}
+              max={100}
+              defaultValue={0}
+              onChange={(v) =>
+                updateStateLive((p) => ({
+                  ...p,
+                  cutout: { ...p.cutout, strokeWidth: v }
+                }))
+              }
+              onCommit={() => commitStateChange()}
+            />
+
+            {co.strokeWidth > 0 && (
+              <div className="swatch-row" style={{ marginTop: 4 }}>
+                <span style={{ fontSize: 11, color: '#9ca3af' }}>描边色</span>
+                {['#ffffff', '#ff5e9c', '#fadb14', '#38bdf8', '#111827'].map(
+                  (sw) => (
+                    <button
+                      key={sw}
+                      className={`color-dot-btn ${
+                        co.strokeColor === sw ? 'active' : ''
+                      }`}
+                      style={{ background: sw }}
+                      onClick={() =>
+                        commitStateChange((p) => ({
+                          ...p,
+                          cutout: { ...p.cutout, strokeColor: sw }
+                        }))
+                      }
+                    />
+                  )
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // 8.2 PHASE 3: AI MAGIC ERASER (智能消除笔)
+  if (activeTab === 'aiErase') {
+    return (
+      <div className="panel-scroll">
+        <div className="panel-hint" style={{ marginBottom: 8 }}>
+          涂抹或圈选照片中的路人、杂物、电线、日期水印，端侧多尺度 PatchMatch 纹理合成引擎将自动采样背景纹理无痕填补
+        </div>
+
+        <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+          <button
+            className={`mini-chip ${eraseMode === 'brush' ? 'active' : ''}`}
+            onClick={() => setEraseMode('brush')}
+          >
+            涂抹消除笔
+          </button>
+          <button
+            className={`mini-chip ${eraseMode === 'lasso' ? 'active' : ''}`}
+            onClick={() => setEraseMode('lasso')}
+          >
+            套索圈选消除
+          </button>
+          <button
+            className={`mini-chip ${autoApplyErase ? 'active' : ''}`}
+            onClick={() => setAutoApplyErase(!autoApplyErase)}
+          >
+            {autoApplyErase ? '松手即消: 开' : '多处选完再消'}
+          </button>
+        </div>
+
+        {eraseMode === 'brush' && (
+          <StudioSlider
+            label="消除笔径"
+            value={Math.round(eraseBrushSize * 1000)}
+            min={10}
+            max={110}
+            defaultValue={34}
+            onChange={(v) => setEraseBrushSize(v / 1000)}
+            onCommit={() => {}}
+          />
+        )}
+
+        <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+          {!autoApplyErase && pendingEraseCount > 0 && (
+            <button
+              className="mini-chip active"
+              disabled={Boolean(aiBusyText)}
+              onClick={onExecutePendingErase}
+            >
+              <Sparkles size={13} />{' '}
+              {aiBusyText || `立即消除选区 (${pendingEraseCount})`}
+            </button>
+          )}
+          {pendingEraseCount > 0 && (
+            <button className="mini-chip" onClick={onClearPendingErase}>
+              清空红色选区
+            </button>
+          )}
+          {state.editedBaseDataUrl && (
+            <button
+              className="mini-chip danger"
+              onClick={() =>
+                commitStateChange((p) => ({ ...p, editedBaseDataUrl: null }))
+              }
+            >
+              还原至未消除原底图
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // 8.3 PHASE 3: AI HD ENHANCE & OLD PHOTO RESTORATION (画质修复/老照片)
+  if (activeTab === 'aiEnhance') {
+    const ai = state.aiEnhance;
+    const setAiField = (key: keyof typeof ai, val: number) => {
+      updateStateLive((p) => ({
+        ...p,
+        aiEnhance: { ...p.aiEnhance, [key]: val }
+      }));
+    };
+
+    return (
+      <div className="panel-scroll">
+        <div className="panel-header-inline" style={{ marginBottom: 8 }}>
+          <span className="face-status-badge">
+            当前分辨率: {currentBaseResolution.w} × {currentBaseResolution.h}
+          </span>
+          <button
+            className={`mini-chip ${splitCompareEnabled ? 'active' : ''}`}
+            onClick={() => setSplitCompareEnabled(!splitCompareEnabled)}
+          >
+            {splitCompareEnabled ? '关闭滑动分割线' : '左右分割对比'}
+          </button>
+        </div>
+
+        <div className="chip-scroll-row" style={{ marginBottom: 10 }}>
+          <button
+            className="mini-chip active"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                aiEnhance: {
+                  denoise: 30,
+                  hdDetail: 56,
+                  faceHd: 68,
+                  dehaze: 18,
+                  deyellow: 10,
+                  hdrLift: 16,
+                  colorize: 0
+                }
+              }))
+            }
+          >
+            <Sparkles size={13} /> AI一键超清
+          </button>
+          <button
+            className="mini-chip"
+            disabled={Boolean(aiBusyText)}
+            onClick={onRun2xSuperRes}
+          >
+            {aiBusyText || '2×超分放大像素'}
+          </button>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                aiEnhance: {
+                  denoise: 42,
+                  hdDetail: 50,
+                  faceHd: 58,
+                  dehaze: 26,
+                  deyellow: 75,
+                  hdrLift: 18,
+                  colorize: 0
+                }
+              }))
+            }
+          >
+            老照片去黄焕新
+          </button>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                aiEnhance: {
+                  ...p.aiEnhance,
+                  colorize: 84,
+                  deyellow: 24,
+                  hdDetail: 45,
+                  faceHd: 52
+                }
+              }))
+            }
+          >
+            黑白老照片上色
+          </button>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                aiEnhance: {
+                  ...p.aiEnhance,
+                  dehaze: 72,
+                  hdDetail: 38,
+                  hdrLift: 20
+                }
+              }))
+            }
+          >
+            一键除雾通透
+          </button>
+          <button
+            className="mini-chip"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                aiEnhance: {
+                  ...p.aiEnhance,
+                  denoise: 68,
+                  hdrLift: 62,
+                  hdDetail: 32
+                }
+              }))
+            }
+          >
+            夜景降噪提亮
+          </button>
+          <button
+            className="mini-chip danger"
+            onClick={() =>
+              commitStateChange((p) => ({
+                ...p,
+                aiEnhance: {
+                  denoise: 0,
+                  hdDetail: 0,
+                  dehaze: 0,
+                  deyellow: 0,
+                  hdrLift: 0,
+                  colorize: 0,
+                  faceHd: 0
+                }
+              }))
+            }
+          >
+            全部归零
+          </button>
+        </div>
+
+        <StudioSlider label="超清细节" value={ai.hdDetail} min={0} max={100} onChange={(v) => setAiField('hdDetail', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="眉眼精修" value={ai.faceHd} min={0} max={100} onChange={(v) => setAiField('faceHd', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="智能降噪" value={ai.denoise} min={0} max={100} onChange={(v) => setAiField('denoise', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="光学去雾" value={ai.dehaze} min={0} max={100} onChange={(v) => setAiField('dehaze', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="去泛黄褪色" value={ai.deyellow} min={0} max={100} onChange={(v) => setAiField('deyellow', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="暗部HDR" value={ai.hdrLift} min={0} max={100} onChange={(v) => setAiField('hdrLift', v)} onCommit={() => commitStateChange()} />
+        <StudioSlider label="黑白上色" value={ai.colorize} min={0} max={100} onChange={(v) => setAiField('colorize', v)} onCommit={() => commitStateChange()} />
       </div>
     );
   }

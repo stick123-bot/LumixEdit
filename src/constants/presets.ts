@@ -63,6 +63,7 @@ export function createDefaultColorParams(): ColorParams {
 
 export function createDefaultEditorState(): EditorState {
   return {
+    editedBaseDataUrl: null,
     color: createDefaultColorParams(),
     filter: {
       filterId: 'none',
@@ -102,6 +103,29 @@ export function createDefaultEditorState(): EditorState {
       smile: 0
     },
     healingSpots: [],
+    cutout: {
+      enabled: false,
+      maskWidth: 0,
+      maskHeight: 0,
+      alphaMask: null,
+      bgMode: 'solid',
+      bgColor: '#2b7de9',
+      bgGradient: ['#ff9a9e', '#fecfef'],
+      bgImageDataUrl: null,
+      bgBlur: 45,
+      edgeFeather: 28,
+      strokeWidth: 0,
+      strokeColor: '#ffffff'
+    },
+    aiEnhance: {
+      denoise: 0,
+      hdDetail: 0,
+      dehaze: 0,
+      deyellow: 0,
+      hdrLift: 0,
+      colorize: 0,
+      faceHd: 0
+    },
     brushStrokes: [],
     overlays: [],
     frameWatermark: {
@@ -133,6 +157,7 @@ export function cloneManualFaceRig(rig: ManualFaceRig | null): ManualFaceRig | n
 
 export function cloneEditorState(state: EditorState): EditorState {
   return {
+    editedBaseDataUrl: state.editedBaseDataUrl,
     color: {
       ...state.color,
       hsl: {
@@ -154,6 +179,14 @@ export function cloneEditorState(state: EditorState): EditorState {
     beauty: { ...state.beauty },
     reshape: { ...state.reshape },
     healingSpots: state.healingSpots.map((s) => ({ ...s })),
+    cutout: {
+      ...state.cutout,
+      bgGradient: [...state.cutout.bgGradient] as [string, string],
+      alphaMask: state.cutout.alphaMask
+        ? new Uint8Array(state.cutout.alphaMask)
+        : null
+    },
+    aiEnhance: { ...state.aiEnhance },
     brushStrokes: state.brushStrokes.map((b) => ({
       ...b,
       points: b.points.map((p) => ({ ...p }))
